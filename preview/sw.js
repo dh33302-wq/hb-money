@@ -1,5 +1,5 @@
 // HB 은행앱 서비스 워커: 오프라인 열림 보장(Tesseract 한국어 OCR 엔진 포함) + 캡처 공유(Web Share Target) 폰 안 처리
-const CACHE_NAME = 'hb-money-shell-v2';
+const CACHE_NAME = 'hb-money-shell-v3';
 const SHELL_FILES = [
   './',
   'index.html',

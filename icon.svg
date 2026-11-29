@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="r"><rect width="512" height="512" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="512" height="512" fill="#F2B632"/>
+    <g transform="translate(256 270) scale(1.12) translate(-256 -280)">
+      
+  <!-- 낮은 옆 귀 혹 (벌꿀오소리 특징: 곰처럼 위로 솟지 않고 옆에 낮게 붙음) -->
+  <circle cx="94" cy="196" r="24" fill="#FFFFFF" stroke="#1B1A17" stroke-width="10"/>
+  <circle cx="418" cy="196" r="24" fill="#FFFFFF" stroke="#1B1A17" stroke-width="10"/>
+  <circle cx="96" cy="198" r="10" fill="#D9D2C5"/>
+  <circle cx="416" cy="198" r="10" fill="#D9D2C5"/>
+
+  <!-- 넓고 단단한 벌꿀오소리 머리·볼 (차콜 먹색 몸통) -->
+  <path d="M 68 338
+           C 62 232, 114 118, 256 114
+           C 398 118, 450 232, 444 338
+           C 438 416, 366 446, 256 446
+           C 146 446, 74 416, 68 338 Z"
+        fill="#2C2A25" stroke="#1B1A17" stroke-width="12" stroke-linejoin="round"/>
+
+  <!-- 벌꿀오소리 상징: 이마 위를 평평하게 덮고 양옆으로 망토처럼 흐르는 흰 털 (v6 비율) -->
+  <path d="M 88 296
+           C 84 206, 134 122, 256 118
+           C 378 122, 428 206, 424 296
+           C 408 248, 384 214, 342 202
+           C 312 193, 284 194, 256 194
+           C 228 194, 200 193, 170 202
+           C 128 214, 104 248, 88 296 Z"
+        fill="#FFFFFF" stroke="#1B1A17" stroke-width="9" stroke-linejoin="round"/>
+
+  <!-- 넓게 벌어진 친근한 눈 + 생동감 반짝이 -->
+  <g>
+    <circle cx="176" cy="264" r="27" fill="#FFFFFF" stroke="#1B1A17" stroke-width="7"/>
+    <circle cx="179" cy="266" r="16" fill="#1B1A17"/>
+    <circle cx="185" cy="259" r="6.5" fill="#FFFFFF"/>
+    <circle cx="172" cy="272" r="3" fill="#FFFFFF" opacity="0.85"/>
+
+    <circle cx="336" cy="264" r="27" fill="#FFFFFF" stroke="#1B1A17" stroke-width="7"/>
+    <circle cx="333" cy="266" r="16" fill="#1B1A17"/>
+    <circle cx="339" cy="259" r="6.5" fill="#FFFFFF"/>
+    <circle cx="326" cy="272" r="3" fill="#FFFFFF" opacity="0.85"/>
+  </g>
+
+  <!-- 따뜻한 볼터치 -->
+  <ellipse cx="132" cy="316" rx="24" ry="14" fill="#FF8B7B" opacity="0.65"/>
+  <ellipse cx="380" cy="316" rx="24" ry="14" fill="#FF8B7B" opacity="0.65"/>
+
+  <!-- 크고 넓적한 크림색 주둥이 (HB HQ 크림톤 #F4EFE4) -->
+  <ellipse cx="256" cy="340" rx="78" ry="56" fill="#F4EFE4" stroke="#1B1A17" stroke-width="8"/>
+
+  <!-- 넓고 납작한 벌꿀오소리 코 -->
+  <path d="M 218 312
+           C 218 298, 294 298, 294 312
+           C 294 328, 274 338, 256 338
+           C 238 338, 218 328, 218 312 Z"
+        fill="#1B1A17"/>
+  <ellipse cx="244" cy="309" rx="11" ry="4.5" fill="#5C584F"/>
+
+  <!-- 친근하게 웃는 입매 -->
+  <path d="M 226 354 Q 241 370 256 356 Q 271 370 286 354"
+        fill="none" stroke="#1B1A17" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 아래쪽 귀여운 흰 발톱 앞발 살짝 (트레이드마크 포인트) -->
+  <g>
+    <ellipse cx="168" cy="436" rx="34" ry="24" fill="#2C2A25" stroke="#1B1A17" stroke-width="9"/>
+    <path d="M 150 418 v -13 M 168 415 v -15 M 186 418 v -13" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
+    <ellipse cx="344" cy="436" rx="34" ry="24" fill="#2C2A25" stroke="#1B1A17" stroke-width="9"/>
+    <path d="M 326 418 v -13 M 344 415 v -15 M 362 418 v -13" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
+  </g>
+
+    </g>
+  </g>
+</svg>
