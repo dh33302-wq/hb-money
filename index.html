@@ -281,6 +281,7 @@ body.dk .chips button.on{background:#E8E8EA;color:#0E0F12;border-color:#E8E8EA}
 .wl{height:2px;background:#24272E;border-radius:99px;overflow:hidden}.wl i{display:block;height:100%;background:#6B7BFF}
 .sdet{background:#0E0F12;border-radius:12px;padding:8px 12px;margin:4px 0 8px}
 .sdet .f{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 8px;font-size:12px;line-height:16px;color:var(--t2);padding:4px 0}.sdet .f b{font-size:15px;line-height:20px;color:var(--t);flex:1 0 auto;text-align:right}
+.sdet .kinds{display:flex;gap:8px;margin-top:8px}.sdet .kinds button{flex:1;min-height:44px;border:1px solid #24272E;border-radius:12px;background:#181A1F;color:var(--t);font-size:15px;line-height:20px;font-weight:700}
 .more{width:100%;min-height:44px;border:0;border-radius:12px;background:#24272E;color:var(--t);font-size:12px;line-height:16px;font-weight:700;margin-top:4px}
 .rl{display:flex;align-items:center;gap:12px;min-height:48px;padding:4px 0}.rl+.rl{border-top:1px solid var(--ln)}
 .rl .e{flex:none;width:24px;text-align:center;font-size:16px;line-height:24px}.rl .mid{flex:1 1 0;min-width:0}.rl b{display:block;font-size:15px;line-height:20px}.rl span{display:block;font-size:12px;line-height:16px;color:var(--t2)}
@@ -338,10 +339,11 @@ body.dk .chips button.on{background:#E8E8EA;color:#0E0F12;border-color:#E8E8EA}
 <script src="vendor/ocr/tesseract.min.js"></script>
 <script src="calc.js"></script>
 <script src="ocr_xlsx.js"></script>
+<script src="quotes.js"></script>
 <script>
-// ── HB 은행앱 본체 (BUILD 2)
+// ── HB 은행앱 본체 (BUILD 4)
 // 절대 규칙: 저장소·껍데기 코드에는 실제 돈 숫자와 예시 돈 숫자를 일절 넣지 않는다(초기 상태 전부 0원).
-const BUILD_NO = 2;
+const BUILD_NO = 4;
 const P = new URLSearchParams(location.hash.slice(1));
 
 function todayLocal() {
@@ -722,6 +724,11 @@ const ST = {
   skLock: false,
   skSaved: false,
   skMood: {},
+  skHoldOpen: false,
+  skHoldEditId: '',
+  skHold: { acc: 0, code: '', n: '', qty: '', avg: '', cur: 'KRW', lv: '일반' },
+  skRefreshing: false,
+  lastQuoteTs: 0,
   views: 0,
   lastView: '',
   capImgUrl: '',
@@ -893,7 +900,7 @@ const SK_EMPTY = {
   accounts: [{ n: '미래에셋', use: '장기투자', items: [] }, { n: '토스', use: '생활비', items: [] }], trades: []
 };
 let SKD = JSON.parse(JSON.stringify(SK_EMPTY));
-function loadStocks(j) { SKD = { ...SK_EMPTY, ...j }; savePhoneState(); render(); }
+function loadStocks(j) { SKD = { ...SK_EMPTY, ...j }; window.SKD = SKD; savePhoneState(); render(); }
 
 // ── 폰 안 저장·불러오기 (IndexedDB)
 async function savePhoneState() {
@@ -945,8 +952,12 @@ function applyImportedJSON(obj) {
     if (Array.isArray(obj.pm)) ST.pm = obj.pm;
     if (typeof obj.streak === 'number') ST.streak = obj.streak;
     if (obj.rules) ST.rules = obj.rules;
+    if (Array.isArray(obj.cancel)) ST.cancel = obj.cancel;
+    if (obj.use) ST.use = obj.use;
     if (obj.todos) ST.todos = obj.todos;
+    if (obj.skMood) ST.skMood = obj.skMood;
     if (obj.skd) SKD = { ...SK_EMPTY, ...obj.skd };
+    ST.file = Boolean(SPEND.length || QTX.length);
     CTX.start = PER.start; CTX.end = PER.end;
     Object.assign(window, { ACC, SUBS, QTX, QHIST, SKD });
     return '백업 파일을 복원했어요 ✅';
@@ -1018,6 +1029,7 @@ function applyImportedJSON(obj) {
   // 4) 증권 점검표 JSON (accounts 배열)
   if (Array.isArray(obj.accounts)) {
     SKD = { ...SK_EMPTY, ...obj };
+    window.SKD = SKD;
     return '증권 점검표를 폰 안에 저장했어요 ✅';
   }
   throw new Error('알 수 없는 JSON 형식이에요');
@@ -1310,11 +1322,16 @@ function settings() {
     ['save', '잘 아끼는 중 👍', '이만큼(%p) 넘게 덜 쓰면'],
     ['near', '얼마 안 남았어 🥤', '횟수 항목을 이만큼(%) 쓰면']
   ];
+  const B = (SKD && SKD.buckets) || {}, L = B.live || {}, G = B.long || {};
   return `<h1>⚙️ 설정 · 백업</h1><div class="hsub">모든 숫자와 설정은 이 폰 안에만 저장돼요 (BUILD ${BUILD_NO})</div>
   ${ST.toast ? `<div class="toast">${ST.toast}</div>` : ''}
   <div class="card"><div class="cardh">💰 이번 달 기본 설정</div>
     <div class="setf"><div class="mid"><b>이번 달 들어올 돈(원)</b><span>환불·지원 등 모자람에서 뺄 금액</span></div><input id="set-inc" value="${INCOME}" inputmode="numeric"></div>
     <div class="setf"><div class="mid"><b>작업 통장 클로드 포함</b><span>1/21부터 켜기 (1=포함, 0=제외)</span></div><input id="set-claude" value="${INCLUDE_CLAUDE ? 1 : 0}" inputmode="numeric"></div>
+    <div class="setf"><div class="mid"><b>결혼 자금 목표(원)</b><span>증권 탭 상단 합산 목표 게이지</span></div><input id="set-skgoal" value="${(SKD.goal && SKD.goal.target) || 0}" inputmode="numeric"></div>
+    <div class="setf"><div class="mid"><b>생활비 칸 지금 금액(원)</b><span>증권 탭 생활비 칸 현재 채운 돈</span></div><input id="set-livehave" value="${L.have != null ? L.have : ''}" placeholder="미입력" inputmode="numeric"></div>
+    <div class="setf"><div class="mid"><b>생활비 한 달 기준(원)</b><span>부모님 돈 뺀 1달치 (목표는 자동으로 2배)</span></div><input id="set-livemon" value="${L.month != null ? L.month : ''}" placeholder="미입력" inputmode="numeric"></div>
+    <div class="setf"><div class="mid"><b>장기투자 칸 금액(원)</b><span>18일에만 꺼내는 장기투자 칸</span></div><input id="set-longhave" value="${G.have != null ? G.have : ''}" placeholder="미입력" inputmode="numeric"></div>
     <button class="yel" style="margin-top:12px" data-setsave="1">설정 저장</button>
   </div>
   <div class="card"><div class="cardh">💬 말풍선 기준 (%p / %)</div>
@@ -1430,6 +1447,36 @@ function skWeight(D, C) {
 }
 const SKS = [['wt', '비중'], ['pl', '손익'], ['n', '이름']];
 function skSort(items) { const k = ST.skSort; return items.slice().sort(k === 'n' ? (a, b) => a.n.localeCompare(b.n, 'ko') : k === 'pl' ? (a, b) => b.plp - a.plp : (a, b) => b.wt - a.wt); }
+function skHoldFormHtml() {
+  const H = ST.skHold;
+  const LVS = [['일반', '일반'], ['2', '2배 레버'], ['3', '3배 레버'], ['인버스', '인버스']];
+  return `<div class="skf" id="skholdform">
+    <label>어느 계좌에 들어 있나요?</label>
+    <div class="kinds">
+      <button data-skhacc="0" class="${H.acc === 0 ? 'on' : ''}">미래에셋 · 장기</button>
+      <button data-skhacc="1" class="${H.acc === 1 ? 'on' : ''}">토스 · 생활비</button>
+    </div>
+    <label>종목 코드 (한국 숫자 코드 · 미국 영문 티커)</label>
+    <input id="skh-code" value="${H.code}" placeholder="시세 자동 조회용 종목 코드">
+    <label>종목 이름 (비워 두면 시세에서 자동으로 채워요)</label>
+    <input id="skh-name" value="${H.n}" placeholder="자동 입력">
+    <label>보유 수량(주)</label>
+    <input id="skh-qty" inputmode="decimal" value="${H.qty}">
+    <label>내 평단가 통화</label>
+    <div class="kinds">
+      <button data-skhcur="KRW" class="${H.cur === 'KRW' ? 'on' : ''}">원화(원)</button>
+      <button data-skhcur="USD" class="${H.cur === 'USD' ? 'on' : ''}">달러(USD)</button>
+    </div>
+    <label>내 평단가 (${H.cur === 'USD' ? '달러' : '원'})</label>
+    <input id="skh-avg" inputmode="decimal" value="${H.avg}">
+    <label>상품 구분 (기존 보유 표시용)</label>
+    <div class="kinds">${LVS.map(([v, lb]) => `<button data-skhlv="${v}" class="${H.lv === v ? 'on' : ''}">${lb}</button>`).join('')}</div>
+    <div class="kinds" style="margin-top:12px">
+      <button class="on" data-skhsave="1">${ST.skHoldEditId ? '고치고 시세 갱신' : '저장 · 시세 갱신'}</button>
+      <button data-skhcancel="1">닫기</button>
+    </div>
+  </div>`;
+}
 function skTable(D, C) {
   const big = C.acc.reduce((m, a, i) => a.ev > C.acc[m].ev ? i : m, 0);
   if (ST.skOpen == null) ST.skOpen = [big];
@@ -1440,12 +1487,14 @@ function skTable(D, C) {
       <span class="r"><b class="num">${a.ev ? skW(a.ev) : '—'}</b><span class="num ${skCls(pl)}">${a.ev ? skPc(pp) : '—'}</span></span><span class="chev">${op ? '▾' : '▸'}</span></button>
      ${op ? (a.items.length ? show.map(x => {
        const id = ai + '.' + a.items.indexOf(x), o = ST.skRow === id;
-       return `<div class="sr" data-sr="${id}"><div class="n"><b>${x.n}${x.lev ? `<em class="lev" data-lev="${x.lev}">${x.lev}X</em>` : ''}</b><span><i class="num">${x.qty}주</i> · <i class="num">${x.wt.toFixed(1)}%</i></span></div><div class="c2"><small class="num">${skW(x.avg)}</small><b class="num">→ ${skW(x.px)}</b></div><div class="c3"><b class="num">${skW(x.ev)}</b><small class="num ${skCls(x.pl)}">${skPc(x.plp)}</small></div></div>
-       <div class="wl"><i style="width:${x.wt.toFixed(1)}%"></i></div>${o ? `<div class="sdet" data-det="${id}"><div class="f"><span>평단가</span><b class="num">${skW(x.avg)}원</b></div><div class="f"><span>현재가 · ${x.pxAt} 기준 (지연)</span><b class="num">${skW(x.px)}원</b></div><div class="f"><span>평가 손익</span><b class="num ${skCls(x.pl)}">${skW(x.pl)}원</b></div><div class="f"><span>🎯 익절선(+50%)</span><b class="num">${skW(x.tp)}원 · ${skPc((x.tp / x.px - 1) * 100)} 남음</b></div></div>` : ''}`;
-     }).join('') + (items.length > 3 ? `<button class="more" data-skmore="${ai}">${all ? '접기 ▴' : `${items.length - 3}개 더 ▾`}</button>` : '') : '<div class="empty">점검표 JSON 파일을 넣으면 보유 종목이 채워져요</div>') : ''}</div>`;
+       const usdSub = x.pxUsd ? ` ($${x.pxUsd.toFixed(2)})` : '';
+       return `<div class="sr" data-sr="${id}"><div class="n"><b>${x.n}${x.lev ? `<em class="lev" data-lev="${x.lev}">${x.lev}X</em>` : ''}</b><span><i class="num">${x.qty}주</i> · <i class="num">${x.wt.toFixed(1)}%</i>${x.code ? ` · ${x.code}` : ''}</span></div><div class="c2"><small class="num">${skW(x.avg)}</small><b class="num">→ ${skW(x.px)}</b></div><div class="c3"><b class="num">${skW(x.ev)}</b><small class="num ${skCls(x.pl)}">${skPc(x.plp)}</small></div></div>
+       <div class="wl"><i style="width:${x.wt.toFixed(1)}%"></i></div>${o ? `<div class="sdet" data-det="${id}">${x.code ? `<div class="f"><span>종목 코드</span><b class="num">${x.code}</b></div>` : ''}<div class="f"><span>평단가</span><b class="num">${skW(x.avg)}원${x.avgUsd ? ` ($${x.avgUsd})` : ''}</b></div><div class="f"><span>현재가 · ${x.pxAt || '—'} 기준 (지연)</span><b class="num">${skW(x.px)}원${usdSub}</b></div><div class="f"><span>평가 손익</span><b class="num ${skCls(x.pl)}">${skW(x.pl)}원</b></div><div class="f"><span>🎯 익절선(+50%)</span><b class="num">${x.px > 0 ? (x.px >= x.tp ? `${skW(x.tp)}원 · 달성 🎯` : `${skW(x.tp)}원 · ${skPc((x.tp / x.px - 1) * 100)} 남음`) : '시세 대기'}</b></div><div class="kinds"><button data-skhedit="${id}">✏️ 고치기</button><button data-skhdel="${id}">🗑️ 빼기</button></div></div>` : ''}`;
+     }).join('') + (items.length > 3 ? `<button class="more" data-skmore="${ai}">${all ? '접기 ▴' : `${items.length - 3}개 더 ▾`}</button>` : '') : '<div class="empty">위 [➕ 종목 넣기] 버튼으로 종목·수량·평단가를 한 번 적어 두면 열 때마다 지연 시세를 자동으로 불러와요</div>') : ''}</div>`;
   };
-  return `<div class="card"><div class="cardh">📋 보유 종목</div><div class="chips">${SKS.map(x => `<button class="all ${ST.skSort === x[0] ? 'on' : ''}" data-sksort="${x[0]}">${x[1]}</button>`).join('')}</div>
-   <div class="unit">종목 / 수량·비중 · 평단가 → 현재가 · 평가액 / 손익 (원)</div>${C.acc.map(grp).join('')}</div>`;
+  return `<div class="card"><div class="cardh">📋 보유 종목</div><div class="chips">${SKS.map(x => `<button class="all ${ST.skSort === x[0] ? 'on' : ''}" data-sksort="${x[0]}">${x[1]}</button>`).join('')}<button class="all" data-skrefresh="1">${ST.skRefreshing ? '⏳ 시세 조회 중' : '🔄 시세 갱신'}</button><button class="all ${ST.skHoldOpen ? 'on' : ''}" data-skholdopen="1">➕ 종목 넣기</button></div>
+   ${ST.skHoldOpen ? skHoldFormHtml() : ''}
+   <div class="unit">종목 / 수량·비중 · 평단가 → 현재가 · 평가액 / 손익 (원 · 15~20분 지연)</div>${C.acc.map(grp).join('')}</div>`;
 }
 function skRulesCard(D, C) {
   const R = skRules(D, C), ic = { ok: '✅', bad: '🔴', wait: '⏳' }, K = ['일반', '레버리지', '인버스'], SD = ['매수', '매도'], bd = skBadDays(D);
@@ -1516,10 +1565,39 @@ const SPL = {
   stocks: stocksSplit
 };
 
+async function doRefreshQuotes(manual) {
+  if (!window.HBQuotes || ST.skRefreshing) return { updated: 0 };
+  const hasCodes = SKD.accounts && SKD.accounts.some(a => (a.items || []).some(it => it.code));
+  if (!hasCodes) {
+    if (manual) flashToast('먼저 [➕ 종목 넣기]로 종목 코드를 적어 주세요');
+    return { updated: 0 };
+  }
+  ST.skRefreshing = true;
+  render();
+  try {
+    const res = await window.HBQuotes.refreshStockPrices(SKD);
+    ST.lastQuoteTs = Date.now();
+    ST.skRefreshing = false;
+    await savePhoneState();
+    render();
+    if (manual) {
+      flashToast(res.updated > 0 ? `종목 ${res.updated}개 지연 시세를 갱신했어요 📈` : '오프라인이거나 시세를 못 불러와 이전 가격을 유지해요');
+    }
+    return res;
+  } catch (_) {
+    ST.skRefreshing = false;
+    render();
+    return { updated: 0 };
+  }
+}
+
 function render() {
   let html;
   if (ALIAS[ST.view]) ST.view = ALIAS[ST.view];
-  if (ST.view === 'stocks' && ST.lastView !== 'stocks') skVisit();
+  if (ST.view === 'stocks' && ST.lastView !== 'stocks') {
+    skVisit();
+    if (Date.now() - ST.lastQuoteTs > 60000) setTimeout(() => doRefreshQuotes(false), 10);
+  }
   ST.lastView = ST.view;
   document.body.classList.toggle('dk', ST.view === 'stocks');
   if (SPL[ST.view] && wide()) {
@@ -1537,7 +1615,10 @@ function flashToast(msg) {
   ST.toast = msg;
   render();
   clearTimeout(ST.toastT);
-  ST.toastT = setTimeout(() => { ST.toast = ''; render(); }, 3500);
+  ST.toastT = setTimeout(() => {
+    ST.toast = '';
+    document.querySelectorAll('.toast').forEach(el => el.remove());
+  }, 3500);
 }
 
 // ── 캡처 파일 처리(폰 안 OCR → 확인 화면)
@@ -1623,14 +1704,14 @@ document.addEventListener('click', async e => {
     });
     const snap = {};
     rows.forEach(r => { snap[r.label] = r.value; });
+    doFeed('cap');
+    ST.view = 'home';
+    flashToast('오늘 통장 잔액을 폰 안에 저장했어요 📸 (+1밥!)');
     const hist = (await window.HBDB.get('capture_history')) || {};
     hist[CTX.today] = snap;
     await window.HBDB.set('capture_history', hist);
     await window.HBDB.del('shared_capture');
-    doFeed('cap');
     await savePhoneState();
-    ST.view = 'home';
-    flashToast('오늘 통장 잔액을 폰 안에 저장했어요 📸 (+1밥!)');
     return;
   }
 
@@ -1641,8 +1722,8 @@ document.addEventListener('click', async e => {
     runCardCalc();
     if (ACC[idx] && ACC[idx].more > 0) ACC[idx].filled += ACC[idx].more;
     runCardCalc();
-    await savePhoneState();
     flashToast(`${ACC[idx].n} 채움 완료! ✅`);
+    await savePhoneState();
     return;
   }
   const openEd = e.target.closest('[data-openedit]');
@@ -1673,9 +1754,9 @@ document.addEventListener('click', async e => {
       });
     }
     ST.editAcc = -1;
-    runCardCalc();
-    await savePhoneState();
+    applySpend();
     flashToast(`${ACC[idx].n} 숫자를 저장했어요 ✅`);
+    await savePhoneState();
     return;
   }
   const tp = e.target.closest('[data-togglepaid]');
@@ -1685,15 +1766,15 @@ document.addEventListener('click', async e => {
     if (itm) {
       itm.out = itm.out ? null : CTX.today.slice(5).replace('-', '/');
       runCardCalc();
-      await savePhoneState();
       render();
+      await savePhoneState();
     }
     return;
   }
   const lp = e.target.closest('[data-lovephoto]');
   if (lp) {
     if (lp.dataset.lovephoto === 'pick') document.getElementById('in-loveimg').click();
-    else { LOVE_PHOTO = null; await window.HBDB.del('love_photo'); render(); }
+    else { LOVE_PHOTO = null; render(); await window.HBDB.del('love_photo'); }
     return;
   }
 
@@ -1710,23 +1791,37 @@ document.addEventListener('click', async e => {
       if (ACC[fIdx] && ACC[fIdx].more > 0) ACC[fIdx].filled += ACC[fIdx].more;
     }
     runCardCalc();
-    await savePhoneState();
     render();
+    await savePhoneState();
     return;
   }
 
   // 설정 저장 · 백업 내보내기 · 초기화
   if (e.target.closest('[data-setsave]')) {
+    const cleanOpt = id => {
+      const el = document.getElementById(id);
+      if (!el) return null;
+      const s = el.value.replace(/[,원\s]/g, '');
+      if (!s) return null;
+      const n = parseInt(s, 10);
+      return Number.isFinite(n) ? Math.max(0, n) : null;
+    };
     const incEl = document.getElementById('set-inc'), clEl = document.getElementById('set-claude');
     if (incEl) INCOME = Math.max(0, parseInt(incEl.value.replace(/[,원\s]/g, ''), 10) || 0);
     if (clEl) INCLUDE_CLAUDE = String(clEl.value).trim() === '1';
+    const gTgt = cleanOpt('set-skgoal');
+    if (gTgt !== null && SKD.goal) SKD.goal.target = gTgt;
+    if (!SKD.buckets) SKD.buckets = { live: { have: null, month: null }, long: { have: null } };
+    SKD.buckets.live.have = cleanOpt('set-livehave');
+    SKD.buckets.live.month = cleanOpt('set-livemon');
+    SKD.buckets.long.have = cleanOpt('set-longhave');
     document.querySelectorAll('[data-setkey]').forEach(inp => {
       const v = parseFloat(inp.value);
       if (Number.isFinite(v)) SET[inp.dataset.setkey] = v;
     });
     runCardCalc();
-    await savePhoneState();
     flashToast('설정을 이 폰 안에 저장했어요 ⚙️');
+    await savePhoneState();
     return;
   }
   if (e.target.closest('[data-exportjson]')) {
@@ -1741,18 +1836,138 @@ document.addEventListener('click', async e => {
     return;
   }
   if (e.target.closest('[data-resetall]')) {
-    await window.HBDB.del('app_state');
-    await window.HBDB.del('capture_history');
-    await window.HBDB.del('love_photo');
     LOVE_PHOTO = null;
-    ACC = makeEmptyAcc(); INCOME = 0; INCLUDE_CLAUDE = false; GOALS = []; SPEND = []; SUBS = []; QTX = []; QHIST = []; RECUR_TX = [];
+    ACC = makeEmptyAcc();
+    SKD = JSON.parse(JSON.stringify(SK_EMPTY));
+    INCOME = 0; INCLUDE_CLAUDE = false; GOALS = []; SPEND = []; SUBS = []; QTX = []; QHIST = []; RECUR_TX = [];
+    ST.todos = {}; ST.pm = [0, 0, 0, 0, 0, 0, 0]; ST.streak = 0; ST.sulk = []; ST.evo = [];
+    ST.rules = {}; ST.cancel = []; ST.use = {}; ST.skMood = {}; ST.skOpen = null; ST.skRow = ''; ST.file = false; ST.ans = null;
+    CTX.lastCapture = '2026-11-01'; CTX.lastBanksalad = '2026-11-01';
     Object.assign(window, { ACC, SUBS, QTX, QHIST, SKD });
     runCardCalc();
     flashToast('이 폰의 은행앱 기록을 모두 비웠어요');
+    await Promise.all([
+      window.HBDB.del('app_state'),
+      window.HBDB.del('capture_history'),
+      window.HBDB.del('love_photo')
+    ]);
     return;
   }
 
   // 증권 탭 조작
+  if (e.target.closest('[data-skrefresh]')) { await doRefreshQuotes(true); return; }
+  if (e.target.closest('[data-skholdopen]')) {
+    ST.skHoldOpen = !ST.skHoldOpen;
+    if (ST.skHoldOpen) ST.skHoldEditId = '';
+    render(); return;
+  }
+  if (e.target.closest('[data-skhcancel]')) { ST.skHoldOpen = false; ST.skHoldEditId = ''; render(); return; }
+  const hBtn = e.target.closest('[data-skhacc],[data-skhcur],[data-skhlv]');
+  if (hBtn) {
+    const syncIn = id => (document.getElementById(id) || {}).value || '';
+    ST.skHold = {
+      ...ST.skHold,
+      code: syncIn('skh-code'),
+      n: syncIn('skh-name'),
+      qty: syncIn('skh-qty'),
+      avg: syncIn('skh-avg'),
+      ...(hBtn.dataset.skhacc !== undefined ? { acc: +hBtn.dataset.skhacc } : {}),
+      ...(hBtn.dataset.skhcur !== undefined ? { cur: hBtn.dataset.skhcur } : {}),
+      ...(hBtn.dataset.skhlv !== undefined ? { lv: hBtn.dataset.skhlv } : {})
+    };
+    render(); return;
+  }
+  const hEd = e.target.closest('[data-skhedit]');
+  if (hEd) {
+    const [ai, ii] = hEd.dataset.skhedit.split('.').map(Number);
+    const itm = SKD.accounts[ai] && SKD.accounts[ai].items[ii];
+    if (itm) {
+      ST.skHoldEditId = hEd.dataset.skhedit;
+      ST.skHoldOpen = true;
+      ST.skHold = {
+        acc: ai,
+        code: itm.code || '',
+        n: itm.n || '',
+        qty: String(itm.qty || ''),
+        avg: String(itm.avgUsd ? itm.avgUsd : (itm.avg || '')),
+        cur: itm.avgUsd ? 'USD' : 'KRW',
+        lv: itm.kind === '인버스' ? '인버스' : itm.lev === 3 ? '3' : itm.lev === 2 ? '2' : '일반'
+      };
+      render();
+    }
+    return;
+  }
+  const hDel = e.target.closest('[data-skhdel]');
+  if (hDel) {
+    const [ai, ii] = hDel.dataset.skhdel.split('.').map(Number);
+    if (SKD.accounts[ai] && SKD.accounts[ai].items[ii]) {
+      SKD.accounts[ai].items.splice(ii, 1);
+      ST.skRow = '';
+      render();
+      await savePhoneState();
+    }
+    return;
+  }
+  if (e.target.closest('[data-skhsave]')) {
+    const code = window.HBQuotes.cleanCode((document.getElementById('skh-code') || {}).value || '');
+    const rawName = String((document.getElementById('skh-name') || {}).value || '').trim();
+    const qty = parseFloat(String((document.getElementById('skh-qty') || {}).value || '0').replace(/,/g, ''));
+    const avgInput = parseFloat(String((document.getElementById('skh-avg') || {}).value || '0').replace(/[,원$]/g, ''));
+    if ((!code && !rawName) || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(avgInput) || avgInput < 0) {
+      flashToast('종목 코드(또는 이름)·수량·평단가를 확인해 주세요');
+      return;
+    }
+    const lvSel = ST.skHold.lv;
+    const kind = lvSel === '인버스' ? '인버스' : (lvSel === '2' || lvSel === '3') ? '레버리지' : '일반';
+    const lev = lvSel === '3' ? 3 : lvSel === '2' ? 2 : 0;
+    const isUsd = ST.skHold.cur === 'USD';
+    let prev = null;
+    let oldAi = -1, oldIi = -1;
+    if (ST.skHoldEditId) {
+      [oldAi, oldIi] = ST.skHoldEditId.split('.').map(Number);
+      if (SKD.accounts[oldAi] && SKD.accounts[oldAi].items[oldIi]) {
+        prev = SKD.accounts[oldAi].items[oldIi];
+      }
+    }
+    const fxInit = (prev && prev.fx) || SKD.usdKrw || 1;
+    const avgKrw = isUsd ? Math.round(avgInput * fxInit) : Math.round(avgInput);
+    const newItem = {
+      code,
+      n: rawName || (prev && prev.code === code ? prev.n : '') || code,
+      qty,
+      avg: avgKrw,
+      ...(isUsd ? { avgUsd: avgInput, ...(fxInit > 1 ? { fx: fxInit } : {}) } : {}),
+      px: (prev && prev.code === code && prev.px && prev.pxAt && prev.pxAt !== '대기') ? prev.px : avgKrw,
+      pxAt: (prev && prev.code === code && prev.pxAt && prev.pxAt !== '대기') ? prev.pxAt : '대기',
+      tp: Math.round(avgKrw * 1.5),
+      kind,
+      ...(lev ? { lev } : {})
+    };
+    const targetAccIdx = ST.skHold.acc;
+    if (prev && oldAi === targetAccIdx) {
+      SKD.accounts[oldAi].items[oldIi] = newItem;
+    } else {
+      if (prev) SKD.accounts[oldAi].items.splice(oldIi, 1);
+      const dstAcc = SKD.accounts[targetAccIdx] || SKD.accounts[0];
+      dstAcc.items.push(newItem);
+    }
+    if (!ST.skOpen || !ST.skOpen.includes(targetAccIdx)) {
+      ST.skOpen = [...(ST.skOpen || []), targetAccIdx];
+    }
+    ST.skHoldOpen = false;
+    ST.skHoldEditId = '';
+    ST.skHold = { acc: targetAccIdx, code: '', n: '', qty: '', avg: '', cur: 'KRW', lv: '일반' };
+    if (code) {
+      const qPromise = doRefreshQuotes(true);
+      await savePhoneState();
+      await qPromise;
+    } else {
+      render();
+      await savePhoneState();
+    }
+    return;
+  }
+
   const ss = e.target.closest('[data-sksort]'); if (ss) { ST.skSort = ss.dataset.sksort; render(); return; }
   const sa = e.target.closest('[data-skacc]'); if (sa) { const i = +sa.dataset.skacc; ST.skOpen = ST.skOpen.includes(i) ? ST.skOpen.filter(x => x !== i) : [...ST.skOpen, i]; render(); return; }
   const sm = e.target.closest('[data-skmore]'); if (sm) { const i = +sm.dataset.skmore; ST.skMore = ST.skMore.includes(i) ? ST.skMore.filter(x => x !== i) : [...ST.skMore, i]; render(); return; }
@@ -1766,28 +1981,30 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-sksave]')) {
     ST.skf = { ...ST.skf, n: document.getElementById('skn').value, w: document.getElementById('skw').value };
     const why = skCheck(ST.skf);
-    if (why) { ST.skBlock = why; ST.skLock = false; }
-    else { ST.skForm = false; ST.skSaved = true; await savePhoneState(); }
-    render(); return;
+    if (why) { ST.skBlock = why; ST.skLock = false; render(); }
+    else { ST.skForm = false; ST.skSaved = true; render(); await savePhoneState(); }
+    return;
   }
   if (e.target.closest('[data-skok]')) { ST.skBlock = ''; ST.skForm = false; ST.skLock = false; render(); return; }
   if (e.target.closest('[data-sklater]')) { ST.skLock = true; render(); return; }
-  const sd = e.target.closest('[data-skmood]'); if (sd) { const [i, m] = sd.dataset.skmood.split(':'); ST.skMood[i] = m; await savePhoneState(); render(); return; }
+  const sd = e.target.closest('[data-skmood]'); if (sd) { const [i, m] = sd.dataset.skmood.split(':'); ST.skMood[i] = m; render(); await savePhoneState(); return; }
   const fd = e.target.closest('[data-feed]'); if (fd) { doFeed(fd.dataset.feed); await savePhoneState(); return; }
   const an = e.target.closest('[data-ans]');
   if (an) {
     ST.ans = { m: an.dataset.m, a: an.dataset.ans };
     ST.rules[an.dataset.m] = an.dataset.ans;
     ST.qi++;
+    render();
     await savePhoneState();
-    render(); return;
+    return;
   }
   const us = e.target.closest('[data-use]');
   if (us) {
     ST.use[us.dataset.use] = us.dataset.v;
     if (us.dataset.v === 'n' && !ST.cancel.includes(us.dataset.use)) ST.cancel.push(us.dataset.use);
+    render();
     await savePhoneState();
-    render(); return;
+    return;
   }
   const dy = e.target.closest('[data-day]'); if (dy && dy.closest('.stk')) return; if (dy) { ST.day = dy.dataset.day; render(); return; }
   const c = e.target.closest('[data-chip]'); if (c) { ST.chip = +c.dataset.chip; render(); return; }
@@ -1829,9 +2046,9 @@ document.getElementById('in-json').addEventListener('change', async e => {
     const txt = await f.text();
     const msg = applyImportedJSON(JSON.parse(txt));
     applySpend();
-    await savePhoneState();
     ST.view = 'home';
     flashToast(msg);
+    await savePhoneState();
   } catch (err) {
     flashToast('파일 읽기 실패: ' + (err && err.message ? err.message : 'JSON 확인'));
   }
@@ -1868,7 +2085,7 @@ function doFeed(kind, rnd) {
   ST.say.forEach((x, i) => { if (x && LINES[i].includes(x)) ST.last[i] = x; });
   ST.anim = 'yum'; render();
   clearTimeout(ST.at);
-  ST.at = setTimeout(() => { ST.anim = ''; ST.say = null; render(); }, ACC.length * 400 + 1800);
+  ST.at = setTimeout(() => { ST.anim = ''; ST.say = null; if (ST.view === 'feed') render(); }, ACC.length * 400 + 1800);
   return { gain: g, over, evo: ST.evo.slice(), say: ST.say.slice() };
 }
 
@@ -1902,7 +2119,7 @@ document.addEventListener('dblclick', e => { if (e.target.closest('.sh')) setSpl
 
 // 전역 시험·연동 인터페이스
 Object.assign(window, {
-  ACC, SET, ST, CTX, calc, runCardCalc, pickBubble, dayStamp, streak, weekSummary, applySpend,
+  ACC, SKD, SET, ST, CTX, calc, runCardCalc, pickBubble, dayStamp, streak, weekSummary, applySpend,
   chibi, isEgg, overPlan, feedGain, pickLine, LINES, normName, pickQuestions, QTX, QHIST, qsay,
   detectSubs: tx => {
     const by = {}; tx.forEach(t => { const n = normName(t.m).name; (by[n] = by[n] || []).push(t); });
@@ -1917,10 +2134,10 @@ Object.assign(window, {
     return out;
   },
   SUBS, predictRecur, needUseCheck, events, loadStocks, sellDayOf, isCheckDay, skCheck,
-  doFeed, layoutBubbles, setSplit, applyImportedJSON, handleCaptureBlob, handleBanksaladFile
+  doFeed, layoutBubbles, setSplit, applyImportedJSON, handleCaptureBlob, handleBanksaladFile, doRefreshQuotes
 });
 
-// 초기 구동: 폰 안 저장 데이터 복원 + 공유받은 캡처 확인 + 서비스 워커 등록
+// 초기 구동: 폰 안 저장 데이터 복원 + 공유받은 캡처 확인 + 지연 시세 자동 갱신 + 서비스 워커 등록
 (async function boot() {
   applySpend();
   render();
@@ -1937,6 +2154,10 @@ Object.assign(window, {
     await handleCaptureBlob(shared.blob);
   } else {
     render();
+    // 보유 종목이 있으면 앱 켤 때 백그라운드로 지연 시세 자동 갱신 (결혼 자금 게이지·손익 즉시 반영)
+    if (SKD.accounts && SKD.accounts.some(a => (a.items || []).some(it => it.code))) {
+      doRefreshQuotes(false);
+    }
   }
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
