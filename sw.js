@@ -1,11 +1,17 @@
-// HB 은행앱 서비스 워커: 오프라인 열림 보장(Tesseract 한국어 OCR 엔진 포함) + 캡처 공유(Web Share Target) 폰 안 처리
-const CACHE_NAME = 'hb-money-shell-v5';
+// HB 은행앱 서비스 워커: 오프라인 열림 보장 전용(Tesseract 한국어 OCR 엔진 포함 · OS 공유 POST/매니페스트 재작성 없음)
+const CACHE_NAME = 'hb-money-shell-v36-v2';
 const SHELL_FILES = [
   './',
   'index.html',
   'calc.js',
-  'ocr_xlsx.js',
+  'subs.js',
   'quotes.js',
+  'storage.js',
+  'reducer.js',
+  'store.js',
+  'sync.js',
+  'ui_dom.js',
+  'ocr_xlsx.js',
   'manifest.webmanifest',
   'version.json',
   'icon-192.png',
@@ -23,37 +29,24 @@ const SHELL_FILES = [
   'vendor/ocr/lang/eng.traineddata'
 ];
 
-function saveSharedImageToIDB(file) {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open('hb_money_db', 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
-    };
-    req.onerror = () => reject(req.error);
-    req.onsuccess = () => {
-      const db = req.result;
-      const tx = db.transaction('kv', 'readwrite');
-      tx.objectStore('kv').put({
-        blob: file,
-        name: file.name || 'capture.png',
-        type: file.type || 'image/png',
-        at: new Date().toISOString()
-      }, 'shared_capture');
-      tx.oncomplete = () => { db.close(); resolve(); };
-      tx.onerror = () => { db.close(); reject(tx.error); };
-    };
-  });
-}
-
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     for (const f of SHELL_FILES) {
       try { await cache.add(new Request(f, { cache: 'reload' })); } catch (_) {}
     }
-    await self.skipWaiting();
+    // 구판 탭을 중간에 강제 교체하지 않도록 기존 열린 클라이언트(미제어 포함)가 없을 때만 즉시 활성화한다.
+    const existingClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (existingClients.length === 0) {
+      await self.skipWaiting();
+    }
   })());
+});
+
+self.addEventListener('message', event => {
+  if (event && event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', event => {
@@ -65,26 +58,8 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('fetch', event => {
-  const url = new URL(event.request.url);
-
-  if (event.request.method === 'POST' && url.origin === self.location.origin && url.searchParams.has('share-target')) {
-    event.respondWith((async () => {
-      try {
-        const form = await event.request.formData();
-        let file = form.get('image');
-        if (!file) {
-          for (const [, v] of form.entries()) {
-            if (v && typeof v === 'object' && 'size' in v) { file = v; break; }
-          }
-        }
-        if (file) await saveSharedImageToIDB(file);
-      } catch (_) {}
-      return Response.redirect('./#v=capture&shared=1', 303);
-    })());
-    return;
-  }
-
   if (event.request.method !== 'GET') return;
+  const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(

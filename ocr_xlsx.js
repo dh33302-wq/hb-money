@@ -1,83 +1,9 @@
-// HB 은행앱 폰 안 전용 도구 모음: IndexedDB 저장소 + 로컬 내장 Tesseract 한국어 OCR + 뱅샐(.xlsx/.csv) 파서
+// HB 은행앱 폰 안 전용 도구 모음: 로컬 내장 Tesseract 한국어 OCR + 뱅샐(.xlsx/.csv) 파서 (BUILD 36 · 저장소 로직은 storage.js로 완전 분리)
 // 절대 규칙: 모든 이미지·파일·돈 숫자는 기기 안에서만 처리하며, 이 코드 파일에도 예시 돈 숫자를 두지 않는다.
 (function (root) {
   'use strict';
 
-  // ── 1. 폰 안 저장소 (IndexedDB 기본 + localStorage 폴백)
-  const DB_NAME = 'hb_money_db';
-  const STORE = 'kv';
-  const LS_PREFIX = 'hb_money_kv:';
-
-  function openDB() {
-    return new Promise((resolve, reject) => {
-      if (typeof indexedDB === 'undefined') return reject(new Error('no-idb'));
-      try {
-        const req = indexedDB.open(DB_NAME, 1);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE)) db.createObjectStore('kv');
-        };
-        req.onerror = () => reject(req.error || new Error('idb-err'));
-        req.onsuccess = () => resolve(req.result);
-      } catch (e) {
-        reject(e);
-      }
-    });
-  }
-
-  const HBDB = {
-    async get(key) {
-      try {
-        const db = await openDB();
-        return await new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE, 'readonly');
-          const r = tx.objectStore(STORE).get(key);
-          r.onsuccess = () => { db.close(); resolve(r.result === undefined ? null : r.result); };
-          r.onerror = () => { db.close(); reject(r.error); };
-        });
-      } catch (_) {
-        try {
-          const raw = localStorage.getItem(LS_PREFIX + key);
-          return raw ? JSON.parse(raw) : null;
-        } catch (__) {
-          return null;
-        }
-      }
-    },
-    async set(key, val) {
-      try {
-        const db = await openDB();
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE, 'readwrite');
-          tx.objectStore(STORE).put(val, key);
-          tx.oncomplete = () => { db.close(); resolve(); };
-          tx.onerror = () => { db.close(); reject(tx.error); };
-        });
-        return true;
-      } catch (_) {
-        try {
-          localStorage.setItem(LS_PREFIX + key, JSON.stringify(val));
-          return true;
-        } catch (__) {
-          return false;
-        }
-      }
-    },
-    async del(key) {
-      try {
-        const db = await openDB();
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE, 'readwrite');
-          tx.objectStore(STORE).delete(key);
-          tx.oncomplete = () => { db.close(); resolve(); };
-          tx.onerror = () => { db.close(); reject(tx.error); };
-        });
-      } catch (_) {}
-      try { localStorage.removeItem(LS_PREFIX + key); } catch (_) {}
-    }
-  };
-
-  // ── 2. 카카오뱅크 홈 캡처 인식 규칙 (앱 폴더 안 로컬 Tesseract WASM + 한국어 데이터 사용)
+  // ── 1. 카카오뱅크 홈 캡처 인식 규칙 (앱 폴더 안 로컬 Tesseract WASM + 한국어 데이터 사용)
   const CAPTURE_TARGETS = [
     { key: 'main', label: '꿀벌카카오뱅크', accIdx: 0, re: /꿀벌\s*카카오\s*뱅크|꿀벌\s*카카오|카카오\s*뱅크|카카오\s*메인/i },
     { key: 'safebox', label: '세이프박스', accIdx: -1, re: /세이프\s*박스|세이프/i },
@@ -533,7 +459,6 @@
     return { accIdx: 0, emoji: '💵', isDeliv: 0, fixedName: null };
   }
 
-  root.HBDB = HBDB;
   root.HBOCR = { CAPTURE_TARGETS, parseCaptureText, recognizeCaptureImage };
   root.HBXlsx = { parseBanksaladFile, classifyTransaction, parseCSV, normalizeYMD };
 })(typeof self !== 'undefined' ? self : this);
