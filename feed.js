@@ -149,6 +149,14 @@
   }
 
   // ── 풀린 요약 검증 (모양·크기만, 값의 옳고 그름은 판단하지 않음)
+  // 한도는 한 곳: 이 FEED_LIMITS = PC hb_feed.PHONE_LIMITS = 계약 문서(pc_notify/CONTRACT_PC_PHONE.md) 'PHONE_LIMITS' 블록.
+  // 셋이 같은지 시험(tests/test_feed_notify.py '한도 한 곳')이 고정한다. PC는 같은 한도로 미리 잘라 보내고 '잘림' 경고를 붙인다.
+  const FEED_LIMITS = Object.freeze({
+    sourceKind: 40, txRows: 60000, txCols: 16, txCell: 300,
+    balances: 300, invest: 300, loans: 100, debts: 100, balEst: 300, holdings: 300, review: 200,
+    name: 120, at: 40, code: 20, broker: 40, note: 120, inst: 40, why: 200
+  });
+  const L = FEED_LIMITS;
   const isStr = (v, max) => typeof v === 'string' && v.length <= max;
   const isNum = v => typeof v === 'number' && Number.isFinite(v);
   const isNumOrNull = v => v === null || isNum(v);
@@ -157,35 +165,58 @@
     if (f.schema !== FEED_SCHEMA) return { ok: false, reason: 'schema' };
     if (!/^[0-9a-f]{64}$/.test(String(f.feedId || ''))) return { ok: false, reason: 'feedId' };
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(f.asOf || ''))) return { ok: false, reason: 'asOf' };
-    if (f.source !== undefined && (typeof f.source !== 'object' || f.source === null || !isStr(f.source.kind || '', 40))) return { ok: false, reason: 'source' };
+    if (f.source !== undefined && (typeof f.source !== 'object' || f.source === null || !isStr(f.source.kind || '', L.sourceKind))) return { ok: false, reason: 'source' };
     if (f.tx !== null && f.tx !== undefined) {
       const tx = f.tx;
-      if (typeof tx !== 'object' || !Array.isArray(tx.rows) || tx.rows.length > 60000) return { ok: false, reason: 'tx_rows' };
+      if (typeof tx !== 'object' || !Array.isArray(tx.rows) || tx.rows.length > L.txRows) return { ok: false, reason: 'tx_rows' };
       if (!/^[0-9a-f]{64}$/.test(String(tx.hash || ''))) return { ok: false, reason: 'tx_hash' };
       if (tx.maxDate !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(String(tx.maxDate || ''))) return { ok: false, reason: 'tx_maxDate' };
       for (const r of tx.rows) {
-        if (!Array.isArray(r) || r.length > 16) return { ok: false, reason: 'tx_row' };
+        if (!Array.isArray(r) || r.length > L.txCols) return { ok: false, reason: 'tx_row' };
         for (const c of r) {
-          if (!(c === null || isNum(c) || isStr(c, 300))) return { ok: false, reason: 'tx_cell' };
+          if (!(c === null || isNum(c) || isStr(c, L.txCell))) return { ok: false, reason: 'tx_cell' };
         }
       }
     }
-    const lists = [['balances', 300], ['invest', 300], ['loans', 100]];
-    for (const [k, max] of lists) {
+    for (const k of ['balances', 'invest', 'loans', 'debts']) {
       const arr = f[k];
       if (arr === undefined) continue;
-      if (!Array.isArray(arr) || arr.length > max) return { ok: false, reason: k };
+      if (!Array.isArray(arr) || arr.length > L[k]) return { ok: false, reason: k };
       for (const it of arr) {
-        if (!it || typeof it !== 'object' || !isStr(it.name, 120)) return { ok: false, reason: k + '_item' };
+        if (!it || typeof it !== 'object' || !isStr(it.name, L.name)) return { ok: false, reason: k + '_item' };
         if (k === 'balances' && !isNum(it.amt)) return { ok: false, reason: 'balances_amt' };
         if (k === 'invest' && !(isNumOrNull(it.principal) && isNumOrNull(it.value) && isNumOrNull(it.rate))) return { ok: false, reason: 'invest_num' };
         if (k === 'loans' && !(isNumOrNull(it.principal) && isNumOrNull(it.balance))) return { ok: false, reason: 'loans_num' };
+        if (k === 'debts' && !(it.amt === undefined || isNumOrNull(it.amt))) return { ok: false, reason: 'debts_num' };
       }
     }
     if (f.totals !== undefined) {
       if (!f.totals || typeof f.totals !== 'object') return { ok: false, reason: 'totals' };
       for (const v of Object.values(f.totals)) if (!isNumOrNull(v)) return { ok: false, reason: 'totals_num' };
     }
+    // 39판: 알림 수집 칸(계약 문서 pc_notify/CONTRACT_PC_PHONE.md)
+    const optNum = v => v === undefined || isNumOrNull(v);
+    const optStr = (v, max) => v === undefined || isStr(v, max);
+    if (f.balEst !== undefined) {
+      if (!Array.isArray(f.balEst) || f.balEst.length > L.balEst) return { ok: false, reason: 'balEst' };
+      for (const it of f.balEst) {
+        if (!it || typeof it !== 'object' || !isStr(it.name, L.name) || !isNum(it.amt) || !optStr(it.at, L.at)) return { ok: false, reason: 'balEst_item' };
+      }
+    }
+    if (f.holdings !== undefined && f.holdings !== null) {
+      if (!Array.isArray(f.holdings) || f.holdings.length > L.holdings) return { ok: false, reason: 'holdings' };
+      for (const it of f.holdings) {
+        if (!it || typeof it !== 'object' || !isStr(it.name, L.name) || !optStr(it.code, L.code) || !optStr(it.broker, L.broker) || !optStr(it.note, L.note)) return { ok: false, reason: 'holdings_item' };
+        if (!(optNum(it.qty) && optNum(it.avg) && optNum(it.price) && optNum(it.value) && optNum(it.delta) && optNum(it.deltaBuyAvg))) return { ok: false, reason: 'holdings_num' };
+      }
+    }
+    if (f.review !== undefined) {
+      if (!Array.isArray(f.review) || f.review.length > L.review) return { ok: false, reason: 'review' };
+      for (const it of f.review) {
+        if (!it || typeof it !== 'object' || !isStr(it.at, L.at) || !isStr(it.inst, L.inst) || !isStr(it.why, L.why)) return { ok: false, reason: 'review_item' };
+      }
+    }
+    if (f.notify !== undefined && (!f.notify || typeof f.notify !== 'object' || Array.isArray(f.notify))) return { ok: false, reason: 'notify' };
     return { ok: true };
   }
 
@@ -362,6 +393,7 @@
     open,
     parseEnvelope,
     validateFeed,
+    FEED_LIMITS,
     parseKeyText,
     makeKeyText,
     keyIdOf,

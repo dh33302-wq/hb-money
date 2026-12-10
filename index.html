@@ -469,9 +469,9 @@ body.dk .scr-lock-box{background:#182032;color:#f3f4f6}
 <script src="feed_config.js"></script>
 <script src="feed.js"></script>
 <script>
-// ── HB 은행앱 본체 (BUILD 38)
+// ── HB 은행앱 본체 (BUILD 39)
 // 절대 규칙: 저장소·껍데기 코드에는 실제 돈 숫자와 예시 돈 숫자를 일절 넣지 않는다(초기 상태 전부 0원).
-const BUILD_NO = 38;
+const BUILD_NO = 39;
 const P = new URLSearchParams(location.hash.slice(1));
 function esc(v) {
   return String(v == null ? '' : v)
@@ -5212,6 +5212,54 @@ async function scanFeedKeyQr() {
     flashToast('카메라를 열지 못했어요 · 아래 칸에 키 글을 붙여 넣어 주세요');
   }
 }
+// 39판: 폰 금융 알림으로 만든 칸(보유 장부·확인 필요·잔액 추정) — 값은 PC 자동 자료(state.autoFeed)에서만 읽는다
+function autoFeedNotifyHtml(af) {
+  if (!af) return '';
+  const n = (af.notify && typeof af.notify === 'object') ? af.notify : null;
+  const hold = Array.isArray(af.holdings) ? af.holdings : [];
+  const rev = Array.isArray(af.review) ? af.review : [];
+  const est = Array.isArray(af.balEst) ? af.balEst : [];
+  let h = '';
+  // 뱅샐 부채·대출(받은 칸은 모두 보이게 — 계약 문서 pc_notify/CONTRACT_PC_PHONE.md)
+  const debts = Array.isArray(af.debts) ? af.debts : [];
+  const loans = Array.isArray(af.loans) ? af.loans : [];
+  if (debts.length || loans.length) {
+    const tot = af.totals && typeof af.totals.debts === 'number' ? af.totals.debts : debts.reduce((s, x) => s + (Number(x.amt) || 0), 0);
+    h += `<div class="hsub" style="margin:8px 0 0" data-feeddebt="1">뱅샐 부채 ${debts.length}건${debts.length ? ` · 합계 ${w(tot)}` : ''}${loans.length ? ` · 대출 ${loans.length}건` : ''}</div>`;
+  }
+  if (n) {
+    const warn = [];
+    if (n.gap) warn.push(`빠진 알림 의심 ${n.gap}건`);
+    if (n.dupSuspect) warn.push(`중복 의심 ${n.dupSuspect}건`);
+    if (n.bsSuspect) warn.push(`뱅샐과 겹침 의심 ${n.bsSuspect}건`);
+    if (n.tradeUnread) warn.push(`못 읽은 체결 ${n.tradeUnread}건`);
+    if (n.cut) warn.push(`요약 잘림 ${n.cut}곳(폰 한도)`);
+    h += `<div class="hsub" style="margin:8px 0 0" data-feednotify="1">📲 폰 알림 반영${n.lastRecvAt ? ` · 마지막 수신 ${esc(String(n.lastRecvAt).slice(5, 16).replace('T', ' ').replace('-', '/'))}` : ''}${warn.length ? ` · ⚠️ ${esc(warn.join(' · '))}` : ''}</div>`;
+  }
+  if (hold.length) {
+    const baseTxt = { banksalad: '뱅샐 투자현황', file: '보유 기준 파일', none: '기준 없음' }[n && n.holdBase] || '';
+    const noQty = hold.filter(x => x && x.qty === null).length;
+    h += `<div class="hsub" style="margin:8px 0 4px" data-feedhold="1">보유(체결 알림 반영 · 추정)${baseTxt ? ` · 기준 ${esc(baseTxt)}` : ''}${n && n.holdStale ? ' · 기준이 오래됐어요' : ''}${noQty ? ` · 기준 수량 미확인 ${noQty}종목` : ''}</div>`;
+    h += hold.map(x => {
+      const nm = esc(x.name || x.code || '이름 미상');
+      const sub = [x.broker || '', x.code && x.name ? x.code : ''].filter(Boolean).map(esc).join(' · ');
+      let v;
+      if (x.qty === null) v = `<small>${esc(x.note || '기준 수량 미확인')}</small>`;
+      else v = `${Number(x.qty).toLocaleString('ko-KR')}주${typeof x.value === 'number' ? ` · ${w(x.value)}` : ''}${x.est ? ' <small>추정</small>' : ''}`;
+      return `<div class="tx" data-feedholdrow="1"><div class="mid"><b>${nm}${x.check ? ' ⚠️' : ''}</b><span>${sub}</span></div><div class="v">${v}</div></div>`;
+    }).join('');
+  }
+  if (est.length) {
+    h += `<div class="hsub" style="margin:8px 0 4px">잔액 추정(알림 입출금 합 · 확정 아님)</div>${est.map(x => `<div class="tx"><div class="mid"><b>${esc(x.name)}</b><span>${x.stale ? '오래된 기준' : '추정'}</span></div><div class="v">${w(Number(x.amt) || 0)}</div></div>`).join('')}`;
+  }
+  if (rev.length || (n && n.review)) {
+    // 전체 건수 우선(상세 목록은 PC에서 잘려 올 수 있음 — Codex 5차 검수 4)
+    const cnt = Math.max(Number(n && n.review) || 0, rev.length);
+    const shown = rev.slice(0, 10);
+    h += `<div class="hsub" style="margin:8px 0 4px" data-feedreview="${cnt}">⚠️ 확인 필요 ${cnt}건</div>${shown.map(r => `<div class="tx" data-feedreviewrow="1"><div class="mid"><b>${esc(r.inst || '기관 미상')}</b><span>${esc(r.why || '')}</span></div><div class="v"><small>${esc(String(r.at || '').slice(5, 16).replace('T', ' ').replace('-', '/'))}</small></div></div>`).join('')}${cnt > shown.length ? `<div class="hsub" data-feedreviewmore="${cnt - shown.length}">외 ${cnt - shown.length}건 · PC의 확인 필요 목록에서 보세요</div>` : ''}`;
+  }
+  return h;
+}
 function autoFeedCard() {
   if (!window.HBFeed) return '';
   const af = AUTO_FEED;
@@ -5226,10 +5274,11 @@ function autoFeedCard() {
   const invP = inv.reduce((s, x) => s + (Number(x.principal) || 0), 0);
   const invRate = invP > 0 ? ((invV - invP) / invP * 100) : null;
   const invHtml = inv.length ? `<div class="hsub" style="margin:8px 0 4px">증권(뱅샐 기준 평가) · 합계 ${w(invV)}${invRate === null ? '' : ` · ${invRate >= 0 ? '+' : ''}${invRate.toFixed(1)}%`}</div>${inv.map(x => `<div class="tx"><div class="mid"><b>${esc(x.name)}</b><span>${esc(x.broker || '')}</span></div><div class="v">${x.value === null ? '—' : w(x.value)}${typeof x.rate === 'number' ? ` <small>${x.rate >= 0 ? '+' : ''}${Number(x.rate).toFixed(1)}%</small>` : ''}</div></div>`).join('')}` : '';
-  const txLine = af && af.txAppliedAt ? `<div class="hsub" style="margin:4px 0 0">거래 내역 자동 반영 ${esc(String(af.txAppliedAt).slice(5, 10).replace('-', '/'))}${af.txSkip === 'older_than_phone' ? ' · 이번 자료는 폰보다 오래돼 건너뜀' : ''}</div>` : '';
+  const notifyHtml = autoFeedNotifyHtml(af);
+  const txLine = af && af.txAppliedAt ?`<div class="hsub" style="margin:4px 0 0">거래 내역 자동 반영 ${esc(String(af.txAppliedAt).slice(5, 10).replace('-', '/'))}${af.txSkip === 'older_than_phone' ? ' · 이번 자료는 폰보다 오래돼 건너뜀' : ''}</div>` : '';
   const btns = wr ? `<div class="btns">${cfg.driveClientId ? `<button data-feeddrive="1">${FEED_UI.needAuth ? 'Drive 연결하고 받기' : 'Drive에서 받기'}</button>` : ''}<button data-feedfile="1">암호문 파일 열기</button><button data-feedscan="1">📷 PC QR 찍기</button></div>
   <div class="btns"><input id="feed-key-in" type="password" autocomplete="off" spellcheck="false" placeholder="QR이 안 되면 키 글(HBK1.…) 붙여 넣기" style="flex:1;min-width:0"><button data-feedkeysave="1">키 넣기</button></div>` : '<div class="hsub">이 창은 보기 전용이에요</div>';
-  return `<div class="card" data-key="autofeed-card"><div class="day first">🖥️ PC 자동 자료</div><div class="hsub" style="margin:0">${keyLine} · ${when}</div>${txLine}${diffHtml}${invHtml}${FEED_UI.last ? `<div class="hsub" style="margin:6px 0 0" data-feedmsg="1">${esc(FEED_UI.last)}</div>` : ''}${btns}${cfg.driveClientId && FEED_UI.needAuth && wr ? '<div class="hsub" style="margin:6px 0 0" data-feedauthnote="1">처음 Drive 연결 때 Google이 \'확인되지 않은 앱\' 경고를 띄울 수 있어요 · 대표님이 만든 앱(hb-money)이라 \'고급\' → \'hb-money(으)로 이동\'을 누르면 돼요</div>' : ''}<div class="hsub" style="margin:6px 0 0">Drive엔 잠긴 파일만 있어요 · 푸는 키는 이 폰과 PC에만</div></div>`;
+  return `<div class="card" data-key="autofeed-card"><div class="day first">🖥️ PC 자동 자료</div><div class="hsub" style="margin:0">${keyLine} · ${when}</div>${txLine}${diffHtml}${invHtml}${notifyHtml}${FEED_UI.last ? `<div class="hsub" style="margin:6px 0 0" data-feedmsg="1">${esc(FEED_UI.last)}</div>` : ''}${btns}${cfg.driveClientId && FEED_UI.needAuth && wr ? '<div class="hsub" style="margin:6px 0 0" data-feedauthnote="1">처음 Drive 연결 때 Google이 \'확인되지 않은 앱\' 경고를 띄울 수 있어요 · 대표님이 만든 앱(hb-money)이라 \'고급\' → \'hb-money(으)로 이동\'을 누르면 돼요</div>' : ''}<div class="hsub" style="margin:6px 0 0">Drive엔 잠긴 파일만 있어요 · 푸는 키는 이 폰과 PC에만</div></div>`;
 }
 
 // ── 뱅샐 파일 처리(폰 안 .xlsx/.csv 읽기 → 내역·질문·구독·+3밥 반영)

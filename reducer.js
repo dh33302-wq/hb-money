@@ -789,6 +789,50 @@
     return m;
   }
 
+  // ── 39판: 알림 수집 칸 정리(정한 칸만, 글 길이·숫자 모양 제한) ──
+  const BAL_EST_FIELDS = { name: 's120', amt: 'n', at: 's25', est: 'b', stale: 'b' };
+  const HOLD_FIELDS = {
+    name: 's120', code: 's20', broker: 's40', qty: 'nn', avg: 'nn', price: 'nn', value: 'nn', at: 's25',
+    est: 'b', stale: 'b', check: 'b', src: 's20', delta: 'nn', deltaBuyAvg: 'nn', note: 's120'
+  };
+  const REVIEW_FIELDS = { at: 's25', inst: 's40', why: 's200' };
+  const DEBT_FIELDS = { name: 's120', group: 's40', amt: 'nn' };
+  const NOTIFY_NUM_KEYS = ['raw', 'skip', 'dup', 'dupSuspect', 'cancelPaired', 'gap', 'added', 'bsCovered', 'cancelBs', 'bsSuspect',
+    'unmapped', 'review', 'holdings', 'tradeApplied', 'tradeDelta', 'tradeUnread', 'holdNoQty', 'cut'];
+  function pickVal(v, t) {
+    if (t === 'b') return v === true;
+    if (t === 'n') return (typeof v === 'number' && Number.isFinite(v)) ? v : 0;
+    if (t === 'nn') return (typeof v === 'number' && Number.isFinite(v)) ? v : null;
+    const max = Number(t.slice(1));
+    return typeof v === 'string' ? v.slice(0, max) : '';
+  }
+  function pickList(arr, max, fields) {
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    for (const it of arr.slice(0, max)) {
+      if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+      const o = {};
+      for (const [k, t] of Object.entries(fields)) {
+        if (it[k] === undefined && (t === 'nn' || k === 'note')) continue;  // 없는 칸은 비워 둠(보유 기준 미확인 칸 등)
+        o[k] = pickVal(it[k], t);
+      }
+      out.push(o);
+    }
+    return out;
+  }
+  function pickNotify(n) {
+    if (!n || typeof n !== 'object' || Array.isArray(n)) return null;
+    const o = {};
+    for (const k of NOTIFY_NUM_KEYS) o[k] = pickVal(n[k], 'n');
+    o.held = n.held === true;
+    o.holdStale = n.holdStale === true;
+    o.holdBase = pickVal(n.holdBase, 's20');
+    o.lastRecvAt = pickVal(n.lastRecvAt, 's25');
+    o.cutoff = pickVal(n.cutoff, 's25');
+    o.stale = Array.isArray(n.stale) ? n.stale.slice(0, 50).map(s => pickVal(s, 's40')) : [];
+    return o;
+  }
+
   function reduceSyncIngress(baseRoot, cmd, ctx, cur) {
     const p = cmd.payload;
     if (!p || typeof p !== 'object' || Array.isArray(p)) return { ok: false, reason: 'invalid_ingress_payload' };
@@ -906,11 +950,17 @@
       balances: keep(p.balances, 300),
       invest: keep(p.invest, 300),
       loans: keep(p.loans, 100),
+      debts: pickList(p.debts, 100, DEBT_FIELDS),  // 39판: 보내는 칸은 모두 받는다(계약 문서)
       totals: (p.totals && typeof p.totals === 'object') ? clone(p.totals) : {},
       fills,
       balMark,
       diffs,
       ambiguous: keep(draft.ambiguous, 20),
+      // 39판: 알림 수집 칸(계약 문서 pc_notify/CONTRACT_PC_PHONE.md) — 이 경로(잠금 안 SYNC_INGRESS)에서만 쓴다
+      balEst: pickList(p.balEst, 300, BAL_EST_FIELDS),
+      holdings: Array.isArray(p.holdings) ? pickList(p.holdings, 300, HOLD_FIELDS) : null,
+      review: pickList(p.review, 200, REVIEW_FIELDS),
+      notify: pickNotify(p.notify),
       txHash: txApplied ? String(tx.hash || '') : (prev.txHash || ''),
       txMaxDate: txApplied ? String(tx.maxDate || '') : (prev.txMaxDate || ''),
       txAppliedAt: txApplied ? cur.nowIso : (prev.txAppliedAt || ''),
