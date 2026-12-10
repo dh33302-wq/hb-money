@@ -1,0 +1,386 @@
+// HB 은행앱 BUILD 37 · PC 자동 자료(암호문) 받기·풀기·검증 모듈 (브라우저·Node 공용)
+// 대표 결정(2026-12-10, S7-7 '나'): PC가 AES-256-GCM으로 잠근 요약을 비공개 Drive에 올리고, 폰이 풀어서 본다.
+// 절대 규칙
+// - 키는 PC(DPAPI 보호 파일)와 이 폰(IndexedDB, 꺼낼 수 없는 CryptoKey)에만 있다. 이 코드는 키를 화면·기록·네트워크로 내보내지 않는다.
+// - 풀린 내용은 저장소의 단일 쓰기 경로(SYNC_INGRESS → 잠금 안 최신본 읽기 → 리듀서 → 쓰기)로만 반영한다.
+// - Drive에서 받는 것은 암호문뿐이고, 밖으로 보내는 것은 Drive 접근 토큰뿐이다(금액·개인 자료 송신 0).
+// - 이 코드 파일에는 예시 돈 숫자를 두지 않는다.
+(function (root) {
+  'use strict';
+
+  const FEED_SCHEMA = 'hb-money-feed/1';
+  const ENVELOPE_VER = 1;
+  const KEY_PREFIX = 'HBK1';
+  const FEED_FILE_NAME = 'hb_money_feed.enc';
+  const MAX_ENVELOPE_CHARS = 12 * 1024 * 1024;
+  const MAX_PLAIN_BYTES = 6 * 1024 * 1024; // 글자 수 한도(리듀서 2MB)는 PC가 맞춰 보낸다
+
+  const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+  const TOKEN_SS_KEY = 'hbFeedDriveToken';
+  const OAUTH_STATE_SS_KEY = 'hbFeedOAuthState';
+  const SILENT_TRY_LS_KEY = 'hbFeedSilentTryAt';
+
+  const subtle = () => {
+    const c = (typeof globalThis !== 'undefined' && globalThis.crypto) ? globalThis.crypto : null;
+    if (!c || !c.subtle) throw new Error('이 기기에서 암호 기능(WebCrypto)을 쓸 수 없어요');
+    return c.subtle;
+  };
+
+  // ── 바이트·문자 변환 (Node·브라우저 공용, 큰 배열은 나눠서)
+  function bytesToB64(u8) {
+    let s = '';
+    const CH = 0x8000;
+    for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+    return btoa(s);
+  }
+  function b64ToBytes(b64) {
+    const s = atob(String(b64 || ''));
+    const out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+  function b64urlToBytes(t) {
+    let s = String(t || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    return b64ToBytes(s);
+  }
+  function bytesToB64url(u8) {
+    return bytesToB64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function hex(u8) {
+    return Array.from(u8, b => b.toString(16).padStart(2, '0')).join('');
+  }
+  const enc = new TextEncoder();
+  const dec = new TextDecoder('utf-8', { fatal: true });
+
+  async function streamBytes(u8, transform) {
+    const stream = new Blob([u8]).stream().pipeThrough(transform);
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  async function gzip(u8) { return streamBytes(u8, new CompressionStream('gzip')); }
+  async function gunzip(u8, limit) {
+    const out = await streamBytes(u8, new DecompressionStream('gzip'));
+    if (out.length > limit) throw new Error('풀린 자료가 너무 커요');
+    return out;
+  }
+
+  async function keyIdOf(rawKey) {
+    const h = new Uint8Array(await subtle().digest('SHA-256', rawKey));
+    return hex(h.subarray(0, 8));
+  }
+
+  async function importRawKey(rawKey, extractable) {
+    if (!(rawKey instanceof Uint8Array) || rawKey.length !== 32) throw new Error('키 길이가 맞지 않아요');
+    return subtle().importKey('raw', rawKey, { name: 'AES-GCM' }, Boolean(extractable), ['encrypt', 'decrypt']);
+  }
+
+  // ── 키 글(QR 내용) 형식: HBK1.<32바이트 b64url>.<확인용 8자리>
+  async function parseKeyText(text) {
+    const t = String(text || '').trim();
+    const m = /^HBK1\.([A-Za-z0-9_-]{43})\.([0-9a-f]{8})$/.exec(t);
+    if (!m) return { ok: false, reason: 'format' };
+    const raw = b64urlToBytes(m[1]);
+    if (raw.length !== 32) return { ok: false, reason: 'length' };
+    const kid = await keyIdOf(raw);
+    if (kid.slice(0, 8) !== m[2]) return { ok: false, reason: 'checksum' };
+    return { ok: true, raw, kid };
+  }
+
+  async function makeKeyText(raw) {
+    const kid = await keyIdOf(raw);
+    return `${KEY_PREFIX}.${bytesToB64url(raw)}.${kid.slice(0, 8)}`;
+  }
+
+  // ── 봉투(암호문) 형식: {"hbfeed":1,"alg":"AES-256-GCM","z":"gzip","kid":"…","iv":"…","ct":"…"}
+  async function seal(rawKey, feedObj) {
+    const key = await importRawKey(rawKey, false);
+    const kid = await keyIdOf(rawKey);
+    const plain = enc.encode(JSON.stringify(feedObj));
+    if (plain.length > MAX_PLAIN_BYTES) throw new Error('자료가 너무 커요');
+    const z = await gzip(plain);
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const aad = enc.encode(`hbfeed${ENVELOPE_VER}|${kid}`);
+    const ct = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, key, z));
+    return JSON.stringify({ hbfeed: ENVELOPE_VER, alg: 'AES-256-GCM', z: 'gzip', kid, iv: bytesToB64(iv), ct: bytesToB64(ct) });
+  }
+
+  function parseEnvelope(text) {
+    const t = String(text || '');
+    if (!t || t.length > MAX_ENVELOPE_CHARS) return { ok: false, reason: 'size' };
+    let env;
+    try { env = JSON.parse(t); } catch (_) { return { ok: false, reason: 'not_json' }; }
+    const keys = env && typeof env === 'object' && !Array.isArray(env) ? Object.keys(env).sort().join(',') : '';
+    if (keys !== 'alg,ct,hbfeed,iv,kid,z') return { ok: false, reason: 'shape' };
+    if (env.hbfeed !== ENVELOPE_VER || env.alg !== 'AES-256-GCM' || env.z !== 'gzip') return { ok: false, reason: 'version' };
+    if (!/^[0-9a-f]{16}$/.test(env.kid) || typeof env.iv !== 'string' || typeof env.ct !== 'string') return { ok: false, reason: 'shape' };
+    return { ok: true, env };
+  }
+
+  // key: CryptoKey(폰 보관) 또는 Uint8Array(raw, PC·시험)
+  async function open(key, envelopeText, expectedKid) {
+    const p = parseEnvelope(envelopeText);
+    if (!p.ok) return { ok: false, reason: 'envelope_' + p.reason };
+    const env = p.env;
+    if (expectedKid && env.kid !== expectedKid) return { ok: false, reason: 'wrong_key' };
+    let cryptoKey = key;
+    if (key instanceof Uint8Array) {
+      const kid = await keyIdOf(key);
+      if (kid !== env.kid) return { ok: false, reason: 'wrong_key' };
+      cryptoKey = await importRawKey(key, false);
+    }
+    let z;
+    try {
+      const iv = b64ToBytes(env.iv);
+      if (iv.length !== 12) return { ok: false, reason: 'envelope_shape' };
+      const aad = enc.encode(`hbfeed${ENVELOPE_VER}|${env.kid}`);
+      z = new Uint8Array(await subtle().decrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, cryptoKey, b64ToBytes(env.ct)));
+    } catch (_) {
+      return { ok: false, reason: 'decrypt_failed' };
+    }
+    let obj;
+    try {
+      obj = JSON.parse(dec.decode(await gunzip(z, MAX_PLAIN_BYTES)));
+    } catch (_) {
+      return { ok: false, reason: 'plain_corrupt' };
+    }
+    const v = validateFeed(obj);
+    if (!v.ok) return { ok: false, reason: 'invalid_feed:' + v.reason };
+    return { ok: true, feed: obj, kid: env.kid };
+  }
+
+  // ── 풀린 요약 검증 (모양·크기만, 값의 옳고 그름은 판단하지 않음)
+  const isStr = (v, max) => typeof v === 'string' && v.length <= max;
+  const isNum = v => typeof v === 'number' && Number.isFinite(v);
+  const isNumOrNull = v => v === null || isNum(v);
+  function validateFeed(f) {
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return { ok: false, reason: 'not_object' };
+    if (f.schema !== FEED_SCHEMA) return { ok: false, reason: 'schema' };
+    if (!/^[0-9a-f]{64}$/.test(String(f.feedId || ''))) return { ok: false, reason: 'feedId' };
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(f.asOf || ''))) return { ok: false, reason: 'asOf' };
+    if (f.source !== undefined && (typeof f.source !== 'object' || f.source === null || !isStr(f.source.kind || '', 40))) return { ok: false, reason: 'source' };
+    if (f.tx !== null && f.tx !== undefined) {
+      const tx = f.tx;
+      if (typeof tx !== 'object' || !Array.isArray(tx.rows) || tx.rows.length > 60000) return { ok: false, reason: 'tx_rows' };
+      if (!/^[0-9a-f]{64}$/.test(String(tx.hash || ''))) return { ok: false, reason: 'tx_hash' };
+      if (tx.maxDate !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(String(tx.maxDate || ''))) return { ok: false, reason: 'tx_maxDate' };
+      for (const r of tx.rows) {
+        if (!Array.isArray(r) || r.length > 16) return { ok: false, reason: 'tx_row' };
+        for (const c of r) {
+          if (!(c === null || isNum(c) || isStr(c, 300))) return { ok: false, reason: 'tx_cell' };
+        }
+      }
+    }
+    const lists = [['balances', 300], ['invest', 300], ['loans', 100]];
+    for (const [k, max] of lists) {
+      const arr = f[k];
+      if (arr === undefined) continue;
+      if (!Array.isArray(arr) || arr.length > max) return { ok: false, reason: k };
+      for (const it of arr) {
+        if (!it || typeof it !== 'object' || !isStr(it.name, 120)) return { ok: false, reason: k + '_item' };
+        if (k === 'balances' && !isNum(it.amt)) return { ok: false, reason: 'balances_amt' };
+        if (k === 'invest' && !(isNumOrNull(it.principal) && isNumOrNull(it.value) && isNumOrNull(it.rate))) return { ok: false, reason: 'invest_num' };
+        if (k === 'loans' && !(isNumOrNull(it.principal) && isNumOrNull(it.balance))) return { ok: false, reason: 'loans_num' };
+      }
+    }
+    if (f.totals !== undefined) {
+      if (!f.totals || typeof f.totals !== 'object') return { ok: false, reason: 'totals' };
+      for (const v of Object.values(f.totals)) if (!isNumOrNull(v)) return { ok: false, reason: 'totals_num' };
+    }
+    return { ok: true };
+  }
+
+  // ── 뱅샐 '재무현황' 통장 이름 → 앱 통장 칸(accIdx) 짝짓기
+  // 1순위: 이름(기호·공백 제외)이 앱 통장 이름과 같을 때. 2순위: 통장 규칙식에 딱 하나만 맞을 때. 그 밖에는 짝짓지 않는다.
+  function normName(s) {
+    return String(s || '').replace(/[^0-9A-Za-z가-힣]/g, '').toUpperCase();
+  }
+  function mapBalancesToAcc(balances, targets) {
+    const list = Array.isArray(balances) ? balances : [];
+    const tg = Array.isArray(targets) ? targets : [];
+    const used = new Set();
+    const out = [];
+    const ambiguous = [];
+    const exactOwner = new Map();
+    tg.forEach(t => exactOwner.set(normName(t.label), t));
+    for (const t of tg) {
+      if (!(Number.isInteger(t.accIdx) && t.accIdx >= 0)) continue;
+      const exact = list.filter(b => normName(b.name) === normName(t.label));
+      let pick = null;
+      if (exact.length === 1) pick = exact[0];
+      else if (exact.length === 0) {
+        const cand = list.filter(b => {
+          const owner = exactOwner.get(normName(b.name));
+          if (owner && owner !== t) return false;
+          return t.re && t.re.test(String(b.name || ''));
+        });
+        if (cand.length === 1) pick = cand[0];
+        else if (cand.length > 1) ambiguous.push({ accIdx: t.accIdx, names: cand.map(c => c.name) });
+      } else {
+        ambiguous.push({ accIdx: t.accIdx, names: exact.map(c => c.name) });
+      }
+      if (pick && !used.has(pick) && isNum(pick.amt)) {
+        used.add(pick);
+        out.push({ accIdx: t.accIdx, value: Math.round(pick.amt), name: String(pick.name) });
+      }
+    }
+    return { fills: out, ambiguous };
+  }
+
+  // ── 폰 키 보관: 저장소 쓰기는 storage.js(HBStorage.feedKey*) 한 곳에서만 (꺼낼 수 없는 CryptoKey)
+  const S = () => {
+    const s = root && root.HBStorage;
+    if (!s || typeof s.feedKeyGet !== 'function') throw new Error('저장소 모듈이 없어요');
+    return s;
+  };
+  const idbGet = k => S().feedKeyGet(k);
+  const idbPut = (k, v) => S().feedKeyPut(k, v);
+  const idbDel = k => S().feedKeyDel(k);
+
+  async function saveKeyFromText(text) {
+    const p = await parseKeyText(text);
+    if (!p.ok) return { ok: false, reason: p.reason };
+    const key = await importRawKey(p.raw, false);
+    p.raw.fill(0);
+    await idbPut('feedKey', { key, kid: p.kid, savedAt: new Date().toISOString() });
+    return { ok: true, kidShort: p.kid.slice(0, 4) };
+  }
+  async function loadKey() {
+    try {
+      const rec = await idbGet('feedKey');
+      if (rec && rec.key && typeof rec.kid === 'string') return { ok: true, key: rec.key, kid: rec.kid };
+      return { ok: false, reason: 'no_key' };
+    } catch (_) {
+      return { ok: false, reason: 'key_read_failed' };
+    }
+  }
+  async function forgetKey() { await idbDel('feedKey'); }
+
+  // ── Drive 받기 (선택: 설정에 OAuth 웹 클라이언트 ID가 있을 때만)
+  function getConfig() {
+    const c = (root && root.HB_FEED_CONFIG && typeof root.HB_FEED_CONFIG === 'object') ? root.HB_FEED_CONFIG : {};
+    return { driveClientId: typeof c.driveClientId === 'string' ? c.driveClientId.trim() : '', autoSilentAuth: c.autoSilentAuth !== false };
+  }
+  const hs = () => (root && root.HBStorage) || null;
+  function ssGet(k) { const s = hs(); return s ? s.feedSessionGet(k) : null; }
+  function ssSet(k, v) { const s = hs(); if (s) s.feedSessionSet(k, v); }
+  function ssDel(k) { const s = hs(); if (s) s.feedSessionDel(k); }
+  function lsGet(k) { const s = hs(); return s ? s.feedLocalGet(k) : null; }
+  function lsSet(k, v) { const s = hs(); if (s) s.feedLocalSet(k, v); }
+
+  // 페이지가 시작될 때 가장 먼저 부른다: 구글 로그인에서 돌아온 #access_token을 화면 길찾기(#v=)보다 먼저 거둬 주소창에서 지운다.
+  function captureOAuthReturn() {
+    if (typeof location === 'undefined') return { got: false };
+    const h = String(location.hash || '');
+    if (!/(^#|&)(access_token|error)=/.test(h)) return { got: false };
+    const q = new URLSearchParams(h.slice(1));
+    const expectState = ssGet(OAUTH_STATE_SS_KEY);
+    ssDel(OAUTH_STATE_SS_KEY);
+    let back = '';
+    try { back = JSON.parse(decodeURIComponent(q.get('state') || '')).back || ''; } catch (_) {}
+    try { history.replaceState(null, '', location.pathname + location.search + (back && /^#[A-Za-z0-9=&_.-]*$/.test(back) ? back : '')); } catch (_) {}
+    let st = '';
+    try { st = JSON.parse(decodeURIComponent(q.get('state') || '')).n || ''; } catch (_) {}
+    if (!expectState || st !== expectState) return { got: true, ok: false, reason: 'state_mismatch' };
+    if (q.get('error')) return { got: true, ok: false, reason: 'auth_' + q.get('error') };
+    const tok = q.get('access_token') || '';
+    const exp = Number(q.get('expires_in') || 0);
+    if (!tok) return { got: true, ok: false, reason: 'no_token' };
+    ssSet(TOKEN_SS_KEY, JSON.stringify({ t: tok, until: Date.now() + Math.max(0, exp - 60) * 1000 }));
+    return { got: true, ok: true };
+  }
+  function getDriveToken() {
+    try {
+      const rec = JSON.parse(ssGet(TOKEN_SS_KEY) || 'null');
+      if (rec && typeof rec.t === 'string' && rec.until > Date.now()) return rec.t;
+    } catch (_) {}
+    return '';
+  }
+  function startDriveAuth(silent) {
+    const cfg = getConfig();
+    if (!cfg.driveClientId) return false;
+    const n = bytesToB64url(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+    ssSet(OAUTH_STATE_SS_KEY, n);
+    if (silent) lsSet(SILENT_TRY_LS_KEY, String(Date.now()));
+    const back = /^#[A-Za-z0-9=&_.-]*$/.test(location.hash || '') ? (location.hash || '') : '';
+    const p = new URLSearchParams({
+      client_id: cfg.driveClientId,
+      redirect_uri: location.origin + location.pathname,
+      response_type: 'token',
+      scope: DRIVE_SCOPE,
+      include_granted_scopes: 'true',
+      state: encodeURIComponent(JSON.stringify({ n, back })),
+      prompt: silent ? 'none' : 'consent'
+    });
+    location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + p.toString());
+    return true;
+  }
+  function canTrySilentAuth() {
+    const cfg = getConfig();
+    if (!cfg.driveClientId || !cfg.autoSilentAuth) return false;
+    const last = Number(lsGet(SILENT_TRY_LS_KEY) || 0);
+    return !(last && Date.now() - last < 30 * 60 * 1000);
+  }
+  async function fetchLatestEnvelope(token, knownModified) {
+    const q = encodeURIComponent(`name='${FEED_FILE_NAME}' and trashed=false`);
+    const listUrl = `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime%20desc&pageSize=1&fields=files(id%2CmodifiedTime%2Csize)&spaces=drive`;
+    const hdr = { Authorization: 'Bearer ' + token };
+    const r = await fetch(listUrl, { headers: hdr, referrerPolicy: 'no-referrer', cache: 'no-store' });
+    if (r.status === 401 || r.status === 403) { ssDel(TOKEN_SS_KEY); return { ok: false, reason: 'auth' }; }
+    if (!r.ok) return { ok: false, reason: 'list_http_' + r.status };
+    const j = await r.json();
+    const f = j && Array.isArray(j.files) ? j.files[0] : null;
+    if (!f || !f.id) return { ok: false, reason: 'not_found' };
+    if (knownModified && f.modifiedTime === knownModified) return { ok: true, unchanged: true, modifiedTime: f.modifiedTime };
+    if (Number(f.size || 0) > MAX_ENVELOPE_CHARS) return { ok: false, reason: 'too_large' };
+    const d = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}?alt=media`, { headers: hdr, referrerPolicy: 'no-referrer', cache: 'no-store' });
+    if (!d.ok) return { ok: false, reason: 'get_http_' + d.status };
+    return { ok: true, text: await d.text(), modifiedTime: f.modifiedTime };
+  }
+
+  // ── 명령 통로 자리(폰 → PC 직접) · 37판은 형식과 서명 확인만, 실제 전송·매매 연결 없음
+  // 형식: {"hbcmd":1,"cmd":"pause"|"resume"|"approve","ref":"<승인 대상 id>","n":<1씩 느는 번호>,"at":"ISO","sig":"<HMAC-SHA256 b64url>"}
+  const CMD_ALLOWED = ['pause', 'resume', 'approve'];
+  function cmdCanonical(c) {
+    return JSON.stringify({ hbcmd: 1, cmd: c.cmd, ref: c.ref || '', n: c.n, at: c.at });
+  }
+  async function signCommand(rawCmdKey, c) {
+    if (!CMD_ALLOWED.includes(c.cmd)) throw new Error('허용되지 않은 명령');
+    const k = await subtle().importKey('raw', rawCmdKey, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = new Uint8Array(await subtle().sign('HMAC', k, enc.encode(cmdCanonical(c))));
+    return Object.assign({ hbcmd: 1 }, { cmd: c.cmd, ref: c.ref || '', n: c.n, at: c.at, sig: bytesToB64url(sig) });
+  }
+
+  const HBFeed = {
+    FEED_SCHEMA,
+    FEED_FILE_NAME,
+    CMD_ALLOWED,
+    seal,
+    open,
+    parseEnvelope,
+    validateFeed,
+    parseKeyText,
+    makeKeyText,
+    keyIdOf,
+    mapBalancesToAcc,
+    normName,
+    saveKeyFromText,
+    loadKey,
+    forgetKey,
+    getConfig,
+    captureOAuthReturn,
+    getDriveToken,
+    startDriveAuth,
+    canTrySilentAuth,
+    fetchLatestEnvelope,
+    signCommand,
+    cmdCanonical,
+    _b64: { bytesToB64, b64ToBytes, bytesToB64url, b64urlToBytes }
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = HBFeed;
+  root.HBFeed = HBFeed;
+  // 브라우저에서는 불러오자마자 OAuth 복귀 주소를 거둔다(화면 길찾기보다 먼저)
+  if (typeof window !== 'undefined' && typeof location !== 'undefined') {
+    try { HBFeed._oauthReturn = captureOAuthReturn(); } catch (_) { HBFeed._oauthReturn = { got: false }; }
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this);

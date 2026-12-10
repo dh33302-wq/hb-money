@@ -460,5 +460,5 @@
   }
 
   root.HBOCR = { CAPTURE_TARGETS, parseCaptureText, recognizeCaptureImage };
-  root.HBXlsx = { parseBanksaladFile, classifyTransaction, parseCSV, normalizeYMD };
+  root.HBXlsx = { parseBanksaladFile, classifyTransaction, parseCSV, normalizeYMD, extractTransactionsFromRows };
 })(typeof self !== 'undefined' ? self : this);

@@ -455,6 +455,7 @@ body.dk .scr-lock-box{background:#182032;color:#f3f4f6}
 <input type="file" id="in-json" accept=".json,application/json" hidden>
 <input type="file" id="in-subplan" accept=".json,application/json" hidden>
 <input type="file" id="in-loveimg" accept="image/*" hidden>
+<input type="file" id="in-feed" accept=".enc,application/octet-stream,application/json,text/plain" hidden>
 <script src="vendor/ocr/tesseract.min.js"></script>
 <script src="calc.js"></script>
 <script src="subs.js"></script>
@@ -465,10 +466,12 @@ body.dk .scr-lock-box{background:#182032;color:#f3f4f6}
 <script src="sync.js"></script>
 <script src="ui_dom.js"></script>
 <script src="ocr_xlsx.js"></script>
+<script src="feed_config.js"></script>
+<script src="feed.js"></script>
 <script>
-// ── HB 은행앱 본체 (BUILD 36)
+// ── HB 은행앱 본체 (BUILD 37)
 // 절대 규칙: 저장소·껍데기 코드에는 실제 돈 숫자와 예시 돈 숫자를 일절 넣지 않는다(초기 상태 전부 0원).
-const BUILD_NO = 36;
+const BUILD_NO = 37;
 const P = new URLSearchParams(location.hash.slice(1));
 function esc(v) {
   return String(v == null ? '' : v)
@@ -1852,6 +1855,7 @@ function buildDefaultStateSnapshot() {
     importedConfirmedCodes: [],
     pending_unconfirm: [],
     legacyCodeNoticeShown: false,
+    autoFeed: null,
     skd: emptySkd
   };
 }
@@ -1889,6 +1893,7 @@ function normalizeStateSnapshot(obj, opts) {
   if (src.use && typeof src.use === 'object') base.use = src.use;
   if (src.todos && typeof src.todos === 'object') base.todos = src.todos;
   if (src.skMood && typeof src.skMood === 'object') base.skMood = src.skMood;
+  base.autoFeed = (src.autoFeed && typeof src.autoFeed === 'object' && !Array.isArray(src.autoFeed)) ? src.autoFeed : null;
   base.resetEpoch = (Number.isInteger(src.resetEpoch) && src.resetEpoch >= 0) ? src.resetEpoch : 0;
   base.restoreEpoch = (Number.isInteger(src.restoreEpoch) && src.restoreEpoch >= 0) ? src.restoreEpoch : 0;
 
@@ -2058,7 +2063,8 @@ function commitFinancialState(snapshot, opts) {
     ST.use = wrapFinancialStateGuard((plain.use && typeof plain.use === 'object') ? plain.use : {}, 'ST.use');
     ST.todos = wrapFinancialStateGuard((plain.todos && typeof plain.todos === 'object') ? plain.todos : {}, 'ST.todos');
     ST.skMood = wrapFinancialStateGuard((plain.skMood && typeof plain.skMood === 'object') ? plain.skMood : {}, 'ST.skMood');
-    ST.file = Boolean((plain.spend && plain.spend.length) || (plain.qtx && plain.qtx.length));
+    AUTO_FEED = (plain.autoFeed && typeof plain.autoFeed === 'object' && !Array.isArray(plain.autoFeed)) ? deepFreezePlain(clonePlain(plain.autoFeed)) : null;
+    ST.file =Boolean((plain.spend && plain.spend.length) || (plain.qtx && plain.qtx.length));
     USER_CONFIRMED_CODES = wrapFinancialStateGuard(Array.isArray(plain.userConfirmedCodes) ? plain.userConfirmedCodes : [], 'USER_CONFIRMED_CODES');
     IMPORTED_CONFIRMED_CODES = wrapFinancialStateGuard(Array.isArray(plain.importedConfirmedCodes) ? plain.importedConfirmedCodes : [], 'IMPORTED_CONFIRMED_CODES');
     if (!opts || !opts.preservePendingUnconfirm) {
@@ -2114,8 +2120,19 @@ function buildStateSnapshot() {
     userConfirmedCodes: Array.isArray(USER_CONFIRMED_CODES) ? USER_CONFIRMED_CODES.slice() : [],
     importedConfirmedCodes: Array.isArray(IMPORTED_CONFIRMED_CODES) ? IMPORTED_CONFIRMED_CODES.slice() : [],
     legacyCodeNoticeShown: LEGACY_CODE_NOTICE_SHOWN,
+    autoFeed: AUTO_FEED ? clone(AUTO_FEED) : null,
     skd: clone(SKD)
   };
+}
+
+// ── PC 자동 자료(37판) 화면 상태: 읽기 전용 사본. 바꾸는 길은 savePhoneState({ mode: 'ingress' }) 하나뿐.
+var AUTO_FEED = null;
+function deepFreezePlain(o) {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) {
+    Object.freeze(o);
+    Object.values(o).forEach(deepFreezePlain);
+  }
+  return o;
 }
 
 function updateLastSyncedSnapshot() {
@@ -2886,8 +2903,9 @@ async function savePhoneState() {
   const isQuoteSave = Boolean(opts && opts._isQuoteSave);
   const allowDuringHandoff = Boolean(opts && opts._allowDuringHandoff);
   const isNoRetry = Boolean(opts && opts.noRetry);
+  const isIngress = Boolean(opts && opts.mode === 'ingress');
 
-  if (!isReset && !isReplace && !isImportStocks && !isAuxOnly && !isBootSync && !isRetry) {
+  if (!isReset && !isReplace && !isImportStocks && !isAuxOnly && !isBootSync && !isRetry && !isIngress) {
     validateSaveChangesList(opts && opts.changes);
   }
 
@@ -2992,6 +3010,15 @@ async function savePhoneState() {
       auxDel: opts && Array.isArray(opts.auxDel) ? opts.auxDel : undefined,
       noRetry: (opts && typeof opts.noRetry === 'boolean') ? opts.noRetry : true,
       cancelOnFail: (opts && typeof opts.cancelOnFail === 'boolean') ? opts.cancelOnFail : true,
+      allowDuringHandoff
+    };
+  } else if (opts && opts.mode === 'ingress') {
+    // PC 자동 자료: 화면 잠금 없이, 실패하면 다시 줄 세우지 않음(다음 받기 때 다시 시도)
+    cmd = {
+      type: reducer.COMMAND_TYPES.SYNC_INGRESS,
+      payload: opts.payload,
+      noRetry: true,
+      cancelOnFail: true,
       allowDuringHandoff
     };
   } else if (isImportStocks) {
@@ -3865,7 +3892,8 @@ function ledger(side) {
   <div class="card dlist"><div class="day first">${esc(ST.day.slice(5).replace('-', '/'))}(${WD[dt(ST.day).getDay()]}) 내역</div>${dl.map(t => `<div class="tx" data-acc="${t.i}">${badger(t.i, 28)}<div class="mid"><b>${esc(t.e)} ${esc(t.n)}${t.together ? ' 💑 같이 마신 날' : ''}${t.fx ? '<span class="fx">고정</span>' : ''}</b><span>${esc(ACC[t.i].n)} · ${t.k === 'o' ? '✅ 나감' : '<span class="tag plan">예정</span>'}</span></div><div class="v${t.k === 'p' ? ' plan' : ''}">${w(-t.amt)}</div></div>`).join('') || '<div class="hsub" style="margin:4px 0 0">이날은 내역이 없어요</div>'}
   ${fu.length ? `<div class="unk"><div class="day first">날짜 모름 · 날짜는 뱅샐 파일로 확인</div>${fu.map(t => `<div class="tx" data-acc="${t.i}">${badger(t.i, 28)}<div class="mid"><b>${esc(t.e)} ${esc(t.n)}<span class="fx">고정</span></b><span>${esc(ACC[t.i].n)}</span></div><div class="v">${w(-t.amt)}</div></div>`).join('')}</div>` : ''}</div>
   ${subsCard()}
-  <button class="yel" data-pickbs="1"${isWriterTab() ? '' : ' disabled'}>📥 뱅샐 파일 넣기 (.xlsx / .csv)</button><div class="hsub" style="margin:8px 0 0">마지막 ${esc(CTX.lastBanksalad.slice(5).replace('-', '/'))} · 파일은 이 폰 안에서만 읽어요(서버 전송 0)</div>`;
+  <button class="yel" data-pickbs="1"${isWriterTab() ? '' : ' disabled'}>📥 뱅샐 파일 넣기 (.xlsx / .csv)</button><div class="hsub" style="margin:8px 0 0">마지막 ${esc(CTX.lastBanksalad.slice(5).replace('-', '/'))} · 파일은 이 폰 안에서만 읽어요(서버 전송 0)</div>
+  ${autoFeedCard()}`;
 }
 
 function todo() {
@@ -4950,6 +4978,260 @@ async function handleCaptureBlob(blob) {
   render();
 }
 
+// ── 뱅샐 거래 → 저장 변경 목록 (손으로 넣은 파일과 PC 자동 자료가 같은 계산을 쓴다)
+// accList·per는 읽기만 한다(초안 복제본에서 계산). 반환: 고정지출 나간 날·spend·qhist·qtx·recurTx 변경 + 밥 초안.
+function buildBanksaladTxChanges(txs, accList, per, incomeVal, includeClaudeVal) {
+  const accSrc = Array.isArray(accList) ? accList : [];
+  const unitCfg = {
+    hotsixUnit: (accSrc[3] && (accSrc[3].it.find(x => x.n === '핫식스') || {}).unit) || 0,
+    smokeUnit: (accSrc[1] && (accSrc[1].it.find(x => x.n === '담배') || {}).unit) || 0,
+    gymAmt: (accSrc[3] && (accSrc[3].it.find(x => x.n === '헬스장') || {}).amt) || 0
+  };
+  const newSpend = [];
+  const fixedOutChanges = [];
+  txs.forEach(t => {
+    const cl = window.HBXlsx.classifyTransaction(t, unitCfg);
+    if (cl.fixedName) {
+      const targetAcc = accSrc[cl.accIdx];
+      const fxIdx = targetAcc ? targetAcc.it.findIndex(x => x.t === 'f' && x.n === cl.fixedName) : -1;
+      if (fxIdx >= 0 && t.d >= per.start && t.d <= per.end) {
+        const outVal = t.d.slice(5).replace('-', '/');
+        const fxItem = targetAcc.it[fxIdx];
+        if (fxItem && fxItem.id) {
+          fixedOutChanges.push({ path: `acc.${cl.accIdx}.itId.${fxItem.id}.out`, value: outVal });
+        }
+      }
+    } else {
+      newSpend.push([t.d, cl.accIdx, cl.emoji, t.m, t.amt, cl.isDeliv || 0, cl.together || false]);
+    }
+  });
+  const newQhist = txs.filter(t => t.d < per.start);
+  const newQtx = txs.filter(t => t.d >= per.start);
+  const newRecurTx = txs.slice();
+  // R28: 저장 전 메모리 금융 상태를 직접 고치지 않고 초안으로만 계산해 변경 목록을 넘긴다.
+  const accDraftForFeed = clonePlain(accSrc);
+  applySpend(accDraftForFeed, newSpend, incomeVal, includeClaudeVal);
+  const feedDraft = computeFeedDraft('bs', accDraftForFeed);
+  return {
+    feedDraft,
+    changes: [
+      ...fixedOutChanges,
+      { path: 'spend', value: newSpend },
+      { path: 'qhist', value: newQhist },
+      { path: 'qtx', value: newQtx },
+      { path: 'recurTx', value: newRecurTx }
+    ]
+  };
+}
+
+// ── PC 자동 자료 초안: 리듀서가 저장 잠금 안에서 최신 상태(latestState)를 넘겨 부른다.
+function buildIngressDraft(payload, latestState) {
+  const st = latestState || {};
+  const acc = Array.isArray(st.acc) ? st.acc : [];
+  const per = (st.per && st.per.start && st.per.end) ? st.per : PER;
+  const out = { balFills: [], ambiguous: [], tx: null };
+  if (window.HBFeed && window.HBOCR) {
+    const m = window.HBFeed.mapBalancesToAcc(payload.balances, window.HBOCR.CAPTURE_TARGETS);
+    out.balFills = m.fills;
+    out.ambiguous = m.ambiguous;
+  }
+  const tx = payload.tx;
+  if (tx && Array.isArray(tx.rows) && window.HBXlsx && typeof window.HBXlsx.extractTransactionsFromRows === 'function') {
+    const txs = window.HBXlsx.extractTransactionsFromRows(tx.rows);
+    if (txs.length) {
+      const built = buildBanksaladTxChanges(txs, acc, per, Number(st.income) || 0, Boolean(st.includeClaude));
+      const maxD = txs.reduce((m, t) => (t.d > m ? t.d : m), '');
+      out.tx = {
+        hash: String(tx.hash || ''),
+        maxDate: maxD,
+        changes: built.changes,
+        pmGain: Array.isArray(built.feedDraft.gain) ? built.feedDraft.gain.slice() : [],
+        lastBanksalad: built.feedDraft.lastBanksalad
+      };
+    }
+  }
+  return out;
+}
+
+// ── PC 자동 자료 받기 (37판 · 대표 결정 S7-7 '나')
+// 받는 곳: ① Drive 자동(설정에 OAuth 클라이언트 ID가 있을 때) ② 암호문 파일 열기. 둘 다 같은 함수로 풀고 같은 저장 길로 넣는다.
+const FEED_UI = { busy: false, last: '', keyOk: null, kidShort: '', driveMod: '', needAuth: false, scanning: false };
+function feedReasonText(reason) {
+  const r = String(reason || '');
+  if (r === 'wrong_key') return '이 폰의 키와 PC 키가 달라요 · PC 화면의 QR을 다시 찍어 주세요';
+  if (r === 'decrypt_failed') return '암호문이 손상됐거나 키가 달라요 · 반영하지 않았어요';
+  if (r.startsWith('envelope_')) return 'PC 자동 자료 파일이 아니에요 · 반영하지 않았어요';
+  if (r.startsWith('invalid_feed') || r === 'plain_corrupt') return '자료 형식이 맞지 않아요 · 반영하지 않았어요';
+  return '받지 못했어요 · 다음에 다시 시도해요';
+}
+async function refreshFeedKeyState() {
+  if (!window.HBFeed) return;
+  const k = await window.HBFeed.loadKey();
+  FEED_UI.keyOk = k.ok;
+  FEED_UI.kidShort = k.ok ? k.kid.slice(0, 4) : '';
+}
+async function applyFeedEnvelopeText(text, via) {
+  if (!window.HBFeed) return { ok: false, reason: 'no_module' };
+  if (FEED_UI.busy) return { ok: false, reason: 'busy' };
+  if (typeof isWriterTab === 'function' && !isWriterTab()) return { ok: false, reason: 'not_writer' };
+  FEED_UI.busy = true;
+  try {
+    const k = await window.HBFeed.loadKey();
+    if (!k.ok) {
+      FEED_UI.last = k.reason === 'no_key' ? '키가 없어요 · PC 화면의 QR을 먼저 찍어 주세요' : '키를 읽지 못했어요 · 반영하지 않았어요';
+      return { ok: false, reason: k.reason };
+    }
+    const o = await window.HBFeed.open(k.key, text, k.kid);
+    if (!o.ok) {
+      FEED_UI.last = feedReasonText(o.reason);
+      return { ok: false, reason: o.reason };
+    }
+    const r = await savePhoneState({ mode: 'ingress', payload: o.feed });
+    const hhmm = new Date().toTimeString().slice(0, 5);
+    if (r === true) {
+      FEED_UI.last = `${via}에서 받아 반영했어요 · ${hhmm}`;
+      return { ok: true };
+    }
+    if (r === 'discarded') {
+      FEED_UI.last = `이미 최신이에요 · ${hhmm}`;
+      return { ok: true, unchanged: true };
+    }
+    FEED_UI.last = '저장하지 못했어요 · 기존 기록은 그대로예요';
+    return { ok: false, reason: 'save_failed' };
+  } catch (_) {
+    FEED_UI.last = '받는 중 오류가 났어요 · 기존 기록은 그대로예요';
+    return { ok: false, reason: 'exception' };
+  } finally {
+    FEED_UI.busy = false;
+    if (typeof safeRender === 'function') safeRender();
+  }
+}
+async function pollDriveFeed(reason) {
+  if (!window.HBFeed) return;
+  const cfg = window.HBFeed.getConfig();
+  if (!cfg.driveClientId) return;
+  if (typeof isWriterTab === 'function' && !isWriterTab()) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  const k = await window.HBFeed.loadKey();
+  if (!k.ok) return;
+  const tok = window.HBFeed.getDriveToken();
+  if (!tok) {
+    const store = window.__HB_STORE__;
+    const idle = !store || (store.getPendingCount() === 0 && !store.isInFlight());
+    if (reason === 'boot' && idle && window.HBFeed.canTrySilentAuth()) {
+      window.HBFeed.startDriveAuth(true);
+      return;
+    }
+    FEED_UI.needAuth = true;
+    if (typeof safeRender === 'function') safeRender();
+    return;
+  }
+  FEED_UI.needAuth = false;
+  try {
+    const r = await window.HBFeed.fetchLatestEnvelope(tok, FEED_UI.driveMod);
+    if (!r.ok) {
+      if (r.reason === 'auth') FEED_UI.needAuth = true;
+      FEED_UI.last = r.reason === 'not_found' ? 'Drive에 PC 자료가 아직 없어요' : 'Drive에서 받지 못했어요 · 다음에 다시 시도해요';
+      if (typeof safeRender === 'function') safeRender();
+      return;
+    }
+    if (r.unchanged) return;
+    const a = await applyFeedEnvelopeText(r.text, 'Drive');
+    if (a.ok) FEED_UI.driveMod = r.modifiedTime;
+  } catch (_) {
+    FEED_UI.last = 'Drive에서 받지 못했어요 · 다음에 다시 시도해요';
+  }
+}
+function startFeedAutoPoll() {
+  if (!window.HBFeed || startFeedAutoPoll._on) return;
+  startFeedAutoPoll._on = true;
+  const ret = window.HBFeed._oauthReturn || {};
+  if (ret.got && !ret.ok) FEED_UI.needAuth = true;
+  refreshFeedKeyState().then(() => { if (typeof safeRender === 'function') safeRender(); }).catch(() => {});
+  setTimeout(() => { pollDriveFeed('boot'); }, 1500);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollDriveFeed('visible'); });
+  setInterval(() => { pollDriveFeed('timer'); }, 10 * 60 * 1000);
+}
+async function scanFeedKeyQr() {
+  if (!window.HBFeed) return;
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    flashToast('이 기기는 QR 읽기를 지원하지 않아요 · 아래 칸에 키 글을 붙여 넣어 주세요');
+    return;
+  }
+  if (FEED_UI.scanning) return;
+  FEED_UI.scanning = true;
+  const host = document.getElementById('modal-host');
+  let stream = null;
+  let box = null;
+  const stop = () => {
+    FEED_UI.scanning = false;
+    try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+    if (box && box.parentNode) box.parentNode.removeChild(box);
+    box = null;
+  };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    box = document.createElement('div');
+    box.className = 'scr-lock';
+    box.style.display = 'flex';
+    const inner = document.createElement('div');
+    inner.className = 'scr-lock-box';
+    const v = document.createElement('video');
+    v.setAttribute('playsinline', '');
+    v.muted = true;
+    v.style.cssText = 'width:260px;max-width:70vw;border-radius:12px';
+    const msg = document.createElement('div');
+    msg.textContent = 'PC 화면의 QR을 비춰 주세요';
+    const close = document.createElement('button');
+    close.textContent = '닫기';
+    close.addEventListener('click', () => { FEED_UI.scanning = false; });
+    inner.append(v, msg, close);
+    box.appendChild(inner);
+    (host || document.body).appendChild(box);
+    v.srcObject = stream;
+    await v.play();
+    const det = new BarcodeDetector({ formats: ['qr_code'] });
+    const deadline = Date.now() + 60000;
+    while (FEED_UI.scanning && Date.now() < deadline) {
+      const codes = await det.detect(v).catch(() => []);
+      const hit = codes.find(c => /^HBK1\./.test(String(c.rawValue || '')));
+      if (hit) {
+        const s = await window.HBFeed.saveKeyFromText(hit.rawValue);
+        stop();
+        await refreshFeedKeyState();
+        flashToast(s.ok ? '키를 이 폰에 넣었어요 🔐' : 'QR 내용이 맞지 않아요 · 다시 찍어 주세요');
+        if (s.ok) pollDriveFeed('key');
+        safeRender();
+        return;
+      }
+      await new Promise(r => setTimeout(r, 250));
+    }
+    stop();
+  } catch (_) {
+    stop();
+    flashToast('카메라를 열지 못했어요 · 아래 칸에 키 글을 붙여 넣어 주세요');
+  }
+}
+function autoFeedCard() {
+  if (!window.HBFeed) return '';
+  const af = AUTO_FEED;
+  const cfg = window.HBFeed.getConfig();
+  const wr = isWriterTab();
+  const keyLine = FEED_UI.keyOk === null ? '키 확인 중…' : (FEED_UI.keyOk ? `🔐 키 있음(${esc(FEED_UI.kidShort)})` : '🔑 키 없음 · PC에서 QR을 띄우고 찍어 주세요');
+  const when = af && af.asOf ? `자료 시점 ${esc(String(af.asOf).slice(5, 16).replace('T', ' ').replace('-', '/'))}` : '아직 받은 자료 없음';
+  const diffs = af && Array.isArray(af.diffs) ? af.diffs.filter(d => d && ACC[d.accIdx]) : [];
+  const diffHtml = diffs.length ? `<div class="hsub" style="margin:8px 0 4px">직접 넣은 잔액과 PC 자료가 달라요(자동으로 덮지 않아요)</div>${diffs.map(d => `<div class="tx"><div class="mid"><b>${esc(ACC[d.accIdx].n)}</b><span>앱 ${d.cur === null ? '—' : w(d.cur)} · PC ${w(d.feed)}</span></div>${wr ? `<button data-feedadopt="${d.accIdx}">PC 값으로</button>` : ''}</div>`).join('')}${wr && diffs.length > 1 ? '<button data-feedadopt="all">모두 PC 값으로</button>' : ''}` : '';
+  const inv = af && Array.isArray(af.invest) ? af.invest : [];
+  const invV = inv.reduce((s, x) => s + (Number(x.value) || 0), 0);
+  const invP = inv.reduce((s, x) => s + (Number(x.principal) || 0), 0);
+  const invRate = invP > 0 ? ((invV - invP) / invP * 100) : null;
+  const invHtml = inv.length ? `<div class="hsub" style="margin:8px 0 4px">증권(뱅샐 기준 평가) · 합계 ${w(invV)}${invRate === null ? '' : ` · ${invRate >= 0 ? '+' : ''}${invRate.toFixed(1)}%`}</div>${inv.map(x => `<div class="tx"><div class="mid"><b>${esc(x.name)}</b><span>${esc(x.broker || '')}</span></div><div class="v">${x.value === null ? '—' : w(x.value)}${typeof x.rate === 'number' ? ` <small>${x.rate >= 0 ? '+' : ''}${Number(x.rate).toFixed(1)}%</small>` : ''}</div></div>`).join('')}` : '';
+  const txLine = af && af.txAppliedAt ? `<div class="hsub" style="margin:4px 0 0">거래 내역 자동 반영 ${esc(String(af.txAppliedAt).slice(5, 10).replace('-', '/'))}${af.txSkip === 'older_than_phone' ? ' · 이번 자료는 폰보다 오래돼 건너뜀' : ''}</div>` : '';
+  const btns = wr ? `<div class="btns">${cfg.driveClientId ? `<button data-feeddrive="1">${FEED_UI.needAuth ? 'Drive 연결하고 받기' : 'Drive에서 받기'}</button>` : ''}<button data-feedfile="1">암호문 파일 열기</button><button data-feedscan="1">📷 PC QR 찍기</button></div>
+  <div class="btns"><input id="feed-key-in" type="password" autocomplete="off" spellcheck="false" placeholder="QR이 안 되면 키 글(HBK1.…) 붙여 넣기" style="flex:1;min-width:0"><button data-feedkeysave="1">키 넣기</button></div>` : '<div class="hsub">이 창은 보기 전용이에요</div>';
+  return `<div class="card" data-key="autofeed-card"><div class="day first">🖥️ PC 자동 자료</div><div class="hsub" style="margin:0">${keyLine} · ${when}</div>${txLine}${diffHtml}${invHtml}${FEED_UI.last ? `<div class="hsub" style="margin:6px 0 0" data-feedmsg="1">${esc(FEED_UI.last)}</div>` : ''}${btns}<div class="hsub" style="margin:6px 0 0">Drive엔 잠긴 파일만 있어요 · 푸는 키는 이 폰과 PC에만</div></div>`;
+}
+
 // ── 뱅샐 파일 처리(폰 안 .xlsx/.csv 읽기 → 내역·질문·구독·+3밥 반영)
 async function handleBanksaladFile(file) {
   if (!file) return;
@@ -4961,42 +5243,10 @@ async function handleBanksaladFile(file) {
       flashToast('파일에서 지출 내역을 찾지 못했어요 (.xlsx/.csv 확인)');
       return;
     }
-    const unitCfg = {
-      hotsixUnit: (ACC[3] && (ACC[3].it.find(x => x.n === '핫식스') || {}).unit) || 0,
-      smokeUnit: (ACC[1] && (ACC[1].it.find(x => x.n === '담배') || {}).unit) || 0,
-      gymAmt: (ACC[3] && (ACC[3].it.find(x => x.n === '헬스장') || {}).amt) || 0
-    };
-    const newSpend = [];
-    const fixedOutChanges = [];
-    txs.forEach(t => {
-      const cl = window.HBXlsx.classifyTransaction(t, unitCfg);
-      if (cl.fixedName) {
-        const targetAcc = ACC[cl.accIdx];
-        const fxIdx = targetAcc ? targetAcc.it.findIndex(x => x.t === 'f' && x.n === cl.fixedName) : -1;
-        if (fxIdx >= 0 && t.d >= PER.start && t.d <= PER.end) {
-          const outVal = t.d.slice(5).replace('-', '/');
-          const fxItem = targetAcc.it[fxIdx];
-          if (fxItem && fxItem.id) {
-            fixedOutChanges.push({ path: `acc.${cl.accIdx}.itId.${fxItem.id}.out`, value: outVal });
-          }
-        }
-      } else {
-        newSpend.push([t.d, cl.accIdx, cl.emoji, t.m, t.amt, cl.isDeliv || 0, cl.together || false]);
-      }
-    });
-    const newQhist = txs.filter(t => t.d < PER.start);
-    const newQtx = txs.filter(t => t.d >= PER.start);
-    const newRecurTx = txs.slice();
-    // R28: 저장 전 메모리 금융 상태를 직접 고치지 않고 초안으로만 계산해 변경 목록을 넘긴다.
-    const accDraftForFeed = clonePlain(ACC);
-    applySpend(accDraftForFeed, newSpend, INCOME, INCLUDE_CLAUDE);
-    const feedDraft = computeFeedDraft('bs', accDraftForFeed);
+    const built = buildBanksaladTxChanges(txs, ACC, PER, INCOME, INCLUDE_CLAUDE);
+    const feedDraft = built.feedDraft;
     const bsChanges = [
-      ...fixedOutChanges,
-      { path: 'spend', value: newSpend },
-      { path: 'qhist', value: newQhist },
-      { path: 'qtx', value: newQtx },
-      { path: 'recurTx', value: newRecurTx },
+      ...built.changes,
       { path: 'pm', value: feedDraft.pm },
       { path: 'lastBanksalad', value: feedDraft.lastBanksalad }
     ];
@@ -5046,6 +5296,35 @@ document.addEventListener('click', async e => {
 
   if (e.target.closest('[data-pickcap]')) { if (!isWriterTab()) { flashToast('다른 창에서 쓰는 중이에요 · 상단에서 "여기서 쓰기"를 눌러 주세요'); return; } document.getElementById('in-cap').click(); return; }
   if (e.target.closest('[data-pickbs]')) { if (!isWriterTab()) { flashToast('다른 창에서 쓰는 중이에요 · 상단에서 "여기서 쓰기"를 눌러 주세요'); return; } document.getElementById('in-bs').click(); return; }
+  // 37판 PC 자동 자료
+  if (e.target.closest('[data-feedfile]') || e.target.closest('[data-feeddrive]') || e.target.closest('[data-feedscan]') || e.target.closest('[data-feedkeysave]') || e.target.closest('[data-feedadopt]')) {
+    if (!isWriterTab()) { flashToast('다른 창에서 쓰는 중이에요 · 상단에서 "여기서 쓰기"를 눌러 주세요'); return; }
+  }
+  if (e.target.closest('[data-feedfile]')) { document.getElementById('in-feed').click(); return; }
+  if (e.target.closest('[data-feedscan]')) { scanFeedKeyQr(); return; }
+  if (e.target.closest('[data-feeddrive]')) {
+    if (window.HBFeed && !window.HBFeed.getDriveToken()) { window.HBFeed.startDriveAuth(!FEED_UI.needAuth); return; }
+    await pollDriveFeed('button');
+    return;
+  }
+  if (e.target.closest('[data-feedkeysave]')) {
+    const inp = document.getElementById('feed-key-in');
+    const txt = inp ? inp.value : '';
+    if (inp) inp.value = '';
+    const s = window.HBFeed ? await window.HBFeed.saveKeyFromText(txt) : { ok: false };
+    await refreshFeedKeyState();
+    flashToast(s.ok ? '키를 이 폰에 넣었어요 🔐' : '키 글이 맞지 않아요 · PC 화면의 글을 다시 확인해 주세요');
+    if (s.ok) pollDriveFeed('key');
+    safeRender();
+    return;
+  }
+  const fad = e.target.closest('[data-feedadopt]');
+  if (fad) {
+    const v = fad.dataset.feedadopt === 'all' ? 'all' : Number(fad.dataset.feedadopt);
+    const saveRes = await savePhoneState({ changes: [{ path: 'autoFeed.adopt', op: 'adopt_feed_bal', value: v }], baseRestoreEpoch: domRenderEpoch });
+    if (saveRes === true) flashToast('PC 값으로 맞췄어요 · 다음부터 이 칸은 자동으로 바뀌어요');
+    return;
+  }
   if (e.target.closest('[data-importjson]')) { if (!isWriterTab()) { flashToast('다른 창에서 쓰는 중이에요 · 상단에서 "여기서 쓰기"를 눌러 주세요'); return; } document.getElementById('in-json').click(); return; }
   if (e.target.closest('[data-picksubplan]')) { if (!isWriterTab()) { flashToast('다른 창에서 쓰는 중이에요 · 상단에서 "여기서 쓰기"를 눌러 주세요'); return; } document.getElementById('in-subplan').click(); return; }
 
@@ -6051,6 +6330,14 @@ document.getElementById('in-bs').addEventListener('change', e => {
   e.target.value = '';
   if (f) handleBanksaladFile(f);
 });
+document.getElementById('in-feed').addEventListener('change', async e => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (f.size > 12 * 1024 * 1024) { flashToast('파일이 너무 커요'); return; }
+  const r = await applyFeedEnvelopeText(await f.text(), '파일');
+  flashToast(FEED_UI.last || (r.ok ? '반영했어요' : '반영하지 않았어요'));
+});
 document.getElementById('in-json').addEventListener('change', async e => {
   const f = e.target.files && e.target.files[0];
   e.target.value = '';
@@ -6274,8 +6561,13 @@ Object.assign(window, {
         mergeSkd: (curSkd, nextSkd) => (typeof mergeImportedStockUserFields === 'function' && typeof mergeStockData === 'function'
           ? mergeImportedStockUserFields(curSkd, mergeStockData(nextSkd))
           : nextSkd),
-        buildImportedStateDraft: typeof buildImportedStateDraft === 'function' ? buildImportedStateDraft : undefined
+        buildImportedStateDraft: typeof buildImportedStateDraft === 'function' ? buildImportedStateDraft : undefined,
+        buildIngressDraft: typeof buildIngressDraft === 'function' ? buildIngressDraft : undefined
       });
+      // 37판: PC 자동 자료 수신 포트 활성화(받는 길은 applyFeedEnvelopeText → savePhoneState({ mode: 'ingress' }) 하나)
+      if (window.HBFeed && typeof window.__HB_STORE__.registerSyncIngressPort === 'function') {
+        window.__HB_STORE__.registerSyncIngressPort({ receive: payload => savePhoneState({ mode: 'ingress', payload }) });
+      }
 
       if (window.HBSync && typeof window.HBSync.createSyncController === 'function') {
         window.__HB_SYNC__ = window.HBSync.createSyncController({
@@ -6694,6 +6986,7 @@ Object.assign(window, {
   if (isWriterTab()) {
     savePhoneState({ mode: 'aux_only', auxDel: ['shared_capture'] }).catch(() => {});
   }
+  try { if (!STORAGE_READ_FAILED_ON_BOOT) startFeedAutoPoll(); } catch (_) {}
 })();
 </script>
 </body></html>

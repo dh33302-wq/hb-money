@@ -2802,7 +2802,52 @@
   }
 
   // ── 8. 공개 API ──
+  // ── 37판: PC 자동 자료 키 보관(별도 DB · 꺼낼 수 없는 CryptoKey만) + 로그인 왕복용 짧은 기록 ──
+  // 돈 자료 저장소(hb_money_db)와 섞지 않는다. 값은 CryptoKey·키 지문·시각뿐(날 키 바이트 없음).
+  const FEED_KEY_DB = 'hb_money_feedkey';
+  const FEED_KEY_STORE = 'k';
+  const FEED_SESSION_KEYS = new Set(['hbFeedDriveToken', 'hbFeedOAuthState']);
+  const FEED_LOCAL_KEYS = new Set(['hbFeedSilentTryAt']);
+  function feedKeyDbOpen() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(FEED_KEY_DB, 1);
+      req.onupgradeneeded = () => { req.result.createObjectStore(FEED_KEY_STORE); };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('키 저장소를 열지 못했어요'));
+    });
+  }
+  async function feedKeyTx(mode, fn) {
+    const db = await feedKeyDbOpen();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(FEED_KEY_STORE, mode);
+        let out = null;
+        const r = fn(tx.objectStore(FEED_KEY_STORE));
+        if (r) r.onsuccess = () => { out = r.result === undefined ? null : r.result; };
+        tx.oncomplete = () => resolve(out);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('aborted'));
+      });
+    } finally { db.close(); }
+  }
+  const feedKeyGet = name => feedKeyTx('readonly', s => s.get(name));
+  const feedKeyPut = (name, rec) => feedKeyTx('readwrite', s => { s.put(rec, name); return null; });
+  const feedKeyDel = name => feedKeyTx('readwrite', s => { s.delete(name); return null; });
+  function feedSessionGet(k) { if (!FEED_SESSION_KEYS.has(k)) return null; try { return sessionStorage.getItem(k); } catch (_) { return null; } }
+  function feedSessionSet(k, v) { if (!FEED_SESSION_KEYS.has(k)) return; try { sessionStorage.setItem(k, v); } catch (_) {} }
+  function feedSessionDel(k) { if (!FEED_SESSION_KEYS.has(k)) return; try { sessionStorage.removeItem(k); } catch (_) {} }
+  function feedLocalGet(k) { if (!FEED_LOCAL_KEYS.has(k)) return null; try { return localStorage.getItem(k); } catch (_) { return null; } }
+  function feedLocalSet(k, v) { if (!FEED_LOCAL_KEYS.has(k)) return; try { localStorage.setItem(k, v); } catch (_) {} }
+
   const HBStorage = {
+    feedKeyGet,
+    feedKeyPut,
+    feedKeyDel,
+    feedSessionGet,
+    feedSessionSet,
+    feedSessionDel,
+    feedLocalGet,
+    feedLocalSet,
     DB_NAME,
     DB_VERSION,
     SCHEMA_VER,

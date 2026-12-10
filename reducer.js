@@ -421,6 +421,23 @@
       state.use[k] = clone(v);
       return { applied: true };
     }
+    // PC 자동 잔액 '맞추기'(대표가 누른 경우만): 값은 잠금 안 최신 state.autoFeed.fills에서 읽는다
+    if (p === 'autoFeed.adopt' && op === 'adopt_feed_bal') {
+      const af = state.autoFeed;
+      if (!af || typeof af !== 'object' || !af.fills || typeof af.fills !== 'object') return { applied: false };
+      const targets = v === 'all' ? Object.keys(af.fills).map(Number) : [Number(v)];
+      let n = 0;
+      af.balMark = (af.balMark && typeof af.balMark === 'object') ? af.balMark : {};
+      for (const ai of targets) {
+        const val = af.fills[String(ai)];
+        if (!Number.isInteger(ai) || ai < 0 || !Array.isArray(state.acc) || !state.acc[ai] || typeof val !== 'number' || !Number.isFinite(val)) continue;
+        state.acc[ai].bal = val;
+        af.balMark[String(ai)] = val;
+        n++;
+      }
+      if (Array.isArray(af.diffs)) af.diffs = af.diffs.filter(d => !(d && targets.includes(d.accIdx)));
+      return { applied: n > 0 };
+    }
     if (p === 'cancel' && op === 'add_unique') {
       if (!Array.isArray(state.cancel)) state.cancel = [];
       if (!state.cancel.includes(v)) state.cancel.push(v);
@@ -742,31 +759,185 @@
       };
     }
 
-    // ── 7. SYNC_INGRESS (미래 PC→폰 확장 슬롯 예약 · 36판 미활성) ──
+    // ── 7. SYNC_INGRESS (37판: PC 자동 자료 반영 · 대표 결정 S7-7 '나') ──
+    // 원칙: 잠금 안 최신본(baseRoot) 위에서만 계산한다. 자기 칸(state.autoFeed)·뱅샐 파일 반영 칸만 바꾸고,
+    // 대표가 직접 넣은 잔액은 덮어쓰지 않는다(다름 표시만). 확인 목록·증권 종목·복원 번호는 건드리지 않는다.
     if (cmd.type === COMMAND_TYPES.SYNC_INGRESS) {
       if (!(ctx && ctx.allowSyncIngress)) {
         return { ok: false, reason: 'sync_ingress_not_enabled' };
       }
-      if (!cmd.payload || typeof cmd.payload !== 'object') {
-        return { ok: false, reason: 'invalid_ingress_payload' };
-      }
-      let serializedSize = 0;
-      try { serializedSize = JSON.stringify(cmd.payload).length; } catch (_) { return { ok: false, reason: 'unserializable_ingress' }; }
-      if (serializedSize > MAX_IMPORT_BYTES) {
-        return { ok: false, reason: 'ingress_payload_too_large' };
-      }
-      // 외부 페이로드의 확인 목록은 자동 승인하지 않고 기존 기기 확인 목록만 유지
-      return reduce(baseRoot, {
-        type: COMMAND_TYPES.REPLACE_STATE,
-        snapshot: cmd.payload,
-        preserveDeviceConfirmed: true
-      }, ctx);
+      return reduceSyncIngress(baseRoot, cmd, ctx, { nowIso, curRev, curResetEpoch, curRestoreEpoch });
     }
 
     return { ok: false, reason: 'unknown_command:' + cmd.type };
   }
 
+  // ── SYNC_INGRESS 본체 (순수 함수 · 시험 가능)
+  const FEED_SCHEMA = 'hb-money-feed/1';
+  const FIXED_OUT_PATH_RE = /^acc\.\d+\.itId\.[A-Za-z0-9_-]{1,64}\.out$/;
+  const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+  function maxTxDate(state) {
+    let m = '';
+    for (const k of ['qtx', 'qhist']) {
+      const arr = Array.isArray(state && state[k]) ? state[k] : [];
+      for (const t of arr) {
+        const d = t && typeof t.d === 'string' ? t.d.slice(0, 10) : '';
+        if (YMD_RE.test(d) && d > m) m = d;
+      }
+    }
+    return m;
+  }
+
+  function reduceSyncIngress(baseRoot, cmd, ctx, cur) {
+    const p = cmd.payload;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return { ok: false, reason: 'invalid_ingress_payload' };
+    let serializedSize = 0;
+    try { serializedSize = JSON.stringify(p).length; } catch (_) { return { ok: false, reason: 'unserializable_ingress' }; }
+    if (serializedSize > MAX_IMPORT_BYTES) return { ok: false, reason: 'ingress_payload_too_large' };
+    if (p.schema !== FEED_SCHEMA || !/^[0-9a-f]{64}$/.test(String(p.feedId || '')) || !/^\d{4}-\d{2}-\d{2}T/.test(String(p.asOf || ''))) {
+      return { ok: false, reason: 'invalid_ingress_payload' };
+    }
+    const state = clone(baseRoot.state);
+    const prev = (state.autoFeed && typeof state.autoFeed === 'object' && !Array.isArray(state.autoFeed)) ? state.autoFeed : {};
+    if (prev.feedId === p.feedId) return { ok: false, discarded: true, reason: 'feed_already_applied' };
+    if (typeof prev.asOf === 'string' && prev.asOf && String(p.asOf) < prev.asOf) {
+      return { ok: false, discarded: true, reason: 'feed_older_than_applied' };
+    }
+
+    // 화면 쪽 초안(잠금 안에서 최신 상태로 계산): 거래 반영 변경·밥 증가분·통장 짝
+    let draft = null;
+    if (ctx && typeof ctx.buildIngressDraft === 'function') {
+      try {
+        draft = ctx.buildIngressDraft(p, clone(state));
+      } catch (err) {
+        return { ok: false, reason: 'ingress_draft_error', errorMessage: err && err.message ? err.message : '초안 오류' };
+      }
+    } else if (cmd.draft && typeof cmd.draft === 'object') {
+      draft = cmd.draft;
+    }
+    draft = (draft && typeof draft === 'object') ? draft : {};
+
+    const nextConfirmed = normCodeList(baseRoot.deviceConfirmed);
+    const accList = Array.isArray(state.acc) ? state.acc : [];
+    const prevMark = (prev.balMark && typeof prev.balMark === 'object') ? prev.balMark : {};
+    const balMark = {};
+    const fills = {};
+    const diffs = [];
+    const undoBal = {};
+    let balApplied = 0;
+    const balFills = Array.isArray(draft.balFills) ? draft.balFills : [];
+    for (const f of balFills) {
+      const idx = f && Number.isInteger(f.accIdx) ? f.accIdx : -1;
+      const val = f && typeof f.value === 'number' && Number.isFinite(f.value) ? Math.round(f.value) : null;
+      if (idx < 0 || !accList[idx] || val === null || fills[idx] !== undefined) continue;
+      fills[idx] = val;
+      const curBal = accList[idx].bal;
+      const marked = Object.prototype.hasOwnProperty.call(prevMark, String(idx)) ? prevMark[String(idx)] : undefined;
+      if (curBal === val) {
+        balMark[idx] = val;
+      } else if (marked !== undefined && curBal === marked) {
+        // 지난번 자동 값 그대로(대표가 손대지 않음) → 새 자동 값으로 갱신
+        undoBal[idx] = curBal;
+        accList[idx].bal = val;
+        balMark[idx] = val;
+        balApplied++;
+      } else {
+        // 대표가 직접 넣은 값(또는 처음 보는 칸) → 덮어쓰지 않고 다름만 남긴다
+        diffs.push({ accIdx: idx, feed: val, cur: (typeof curBal === 'number' && Number.isFinite(curBal)) ? curBal : null });
+      }
+    }
+
+    // 거래 내역: 폰에 있는 것보다 오래된 파일이면 반영하지 않음, 같은 파일이면 다시 반영하지 않음
+    let txApplied = false;
+    let txSkip = '';
+    const undo = {};
+    const tx = draft.tx && typeof draft.tx === 'object' ? draft.tx : null;
+    if (tx) {
+      const phoneMax = maxTxDate(state);
+      const feedMax = YMD_RE.test(String(tx.maxDate || '')) ? tx.maxDate : '';
+      const hash = String(tx.hash || '');
+      if (!feedMax) txSkip = 'no_dates';
+      else if (phoneMax && feedMax < phoneMax) txSkip = 'older_than_phone';
+      else if (hash && prev.txHash === hash) txSkip = 'same_file';
+      else {
+        const ch = Array.isArray(tx.changes) ? tx.changes : [];
+        const okPaths = ch.every(c => c && typeof c.path === 'string' && (['spend', 'qhist', 'qtx', 'recurTx'].includes(c.path) || FIXED_OUT_PATH_RE.test(c.path)));
+        if (!okPaths) return { ok: false, reason: 'ingress_forbidden_path' };
+        for (const c of ch) {
+          if (['spend', 'qhist', 'qtx', 'recurTx'].includes(c.path)) {
+            if (!Array.isArray(c.value)) return { ok: false, reason: 'ingress_bad_list' };
+            if (c.path === 'spend') undo.spend = clone(Array.isArray(state.spend) ? state.spend : []);
+            applySingleFieldChange(state, nextConfirmed, { path: c.path, value: c.value });
+          } else {
+            const parts = c.path.split('.');
+            const hit = findAccItemById(state.acc, Number(parts[1]), parts[3]);
+            if (hit && hit.item) {
+              undo.out = undo.out || {};
+              undo.out[c.path] = hit.item.out === undefined ? null : hit.item.out;
+            }
+            applySingleFieldChange(state, nextConfirmed, { path: c.path, value: c.value });
+          }
+        }
+        // 밥 증가분은 최신 pm 위에 '변경만' 더한다
+        if (Array.isArray(tx.pmGain)) {
+          const base = Array.isArray(state.pm) ? state.pm.slice() : [0, 0, 0, 0, 0, 0, 0];
+          undo.pm = base.slice();
+          state.pm = base.map((m, i) => {
+            const g = Number(tx.pmGain[i]);
+            return (Number(m) || 0) + (Number.isFinite(g) && g >= 0 && g <= 20 ? g : 0);
+          });
+        }
+        if (YMD_RE.test(String(tx.lastBanksalad || ''))) {
+          undo.lastBanksalad = state.lastBanksalad;
+          state.lastBanksalad = tx.lastBanksalad;
+        }
+        txApplied = true;
+      }
+    }
+
+    const keep = (v, n) => (Array.isArray(v) ? clone(v.slice(0, n)) : []);
+    state.autoFeed = {
+      v: 1,
+      feedId: p.feedId,
+      asOf: String(p.asOf),
+      appliedAt: cur.nowIso,
+      source: (p.source && typeof p.source === 'object') ? clone(p.source) : {},
+      balances: keep(p.balances, 300),
+      invest: keep(p.invest, 300),
+      loans: keep(p.loans, 100),
+      totals: (p.totals && typeof p.totals === 'object') ? clone(p.totals) : {},
+      fills,
+      balMark,
+      diffs,
+      ambiguous: keep(draft.ambiguous, 20),
+      txHash: txApplied ? String(tx.hash || '') : (prev.txHash || ''),
+      txMaxDate: txApplied ? String(tx.maxDate || '') : (prev.txMaxDate || ''),
+      txAppliedAt: txApplied ? cur.nowIso : (prev.txAppliedAt || ''),
+      txSkip,
+      undo: (balApplied || txApplied) ? Object.assign({ bal: undoBal }, undo) : (prev.undo || null)
+    };
+    state.savedAt = cur.nowIso;
+    state.resetEpoch = cur.curResetEpoch;
+    state.restoreEpoch = cur.curRestoreEpoch;
+    return {
+      ok: true,
+      nextRoot: {
+        schemaVer: SCHEMA_VER,
+        rev: cur.curRev + 1,
+        resetEpoch: cur.curResetEpoch,
+        restoreEpoch: cur.curRestoreEpoch,
+        savedAt: cur.nowIso,
+        state,
+        deviceConfirmed: nextConfirmed.slice()
+      },
+      meta: { balApplied, diffs: diffs.length, txApplied, txSkip }
+    };
+  }
+
   const HBReducer = {
+    reduceSyncIngress,
+    maxTxDate,
     SCHEMA_VER,
     COMMAND_TYPES,
     QUOTE_ITEM_FIELDS,

@@ -892,7 +892,8 @@
               defaultStateSnapshot: getDefaultSnapshot(),
               allowSyncIngress: Boolean(_syncIngressPort),
               mergeSkd: opts.mergeSkd,
-              buildImportedStateDraft: opts.buildImportedStateDraft
+              buildImportedStateDraft: opts.buildImportedStateDraft,
+              buildIngressDraft: opts.buildIngressDraft
             });
           } catch (redErr) {
             if (readRes.exists && readRes.root) syncMemoryToStorageRootLocked(readRes.root, 'REDUCER_EXCEPTION', false);

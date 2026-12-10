@@ -1,5 +1,5 @@
 // HB 은행앱 서비스 워커: 오프라인 열림 보장 전용(Tesseract 한국어 OCR 엔진 포함 · OS 공유 POST/매니페스트 재작성 없음)
-const CACHE_NAME = 'hb-money-shell-v36-v2';
+const CACHE_NAME = 'hb-money-shell-v37';
 const SHELL_FILES = [
   './',
   'index.html',
@@ -12,6 +12,8 @@ const SHELL_FILES = [
   'sync.js',
   'ui_dom.js',
   'ocr_xlsx.js',
+  'feed.js',
+  'feed_config.js',
   'manifest.webmanifest',
   'version.json',
   'icon-192.png',
