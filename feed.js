@@ -295,6 +295,10 @@
     } catch (_) {}
     return '';
   }
+  // Google Cloud에 등록한 리디렉션 주소는 폴더 주소(…/hb-money/) 하나뿐(38판). index.html로 열었어도 같은 주소로 보낸다.
+  function driveRedirectUri() {
+    return location.origin + String(location.pathname || '/').replace(/index\.html$/, '');
+  }
   function startDriveAuth(silent) {
     const cfg = getConfig();
     if (!cfg.driveClientId) return false;
@@ -304,7 +308,7 @@
     const back = /^#[A-Za-z0-9=&_.-]*$/.test(location.hash || '') ? (location.hash || '') : '';
     const p = new URLSearchParams({
       client_id: cfg.driveClientId,
-      redirect_uri: location.origin + location.pathname,
+      redirect_uri: driveRedirectUri(),
       response_type: 'token',
       scope: DRIVE_SCOPE,
       include_granted_scopes: 'true',
@@ -368,6 +372,7 @@
     forgetKey,
     getConfig,
     captureOAuthReturn,
+    driveRedirectUri,
     getDriveToken,
     startDriveAuth,
     canTrySilentAuth,

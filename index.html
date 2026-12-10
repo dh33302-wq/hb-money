@@ -469,9 +469,9 @@ body.dk .scr-lock-box{background:#182032;color:#f3f4f6}
 <script src="feed_config.js"></script>
 <script src="feed.js"></script>
 <script>
-// ── HB 은행앱 본체 (BUILD 37)
+// ── HB 은행앱 본체 (BUILD 38)
 // 절대 규칙: 저장소·껍데기 코드에는 실제 돈 숫자와 예시 돈 숫자를 일절 넣지 않는다(초기 상태 전부 0원).
-const BUILD_NO = 37;
+const BUILD_NO = 38;
 const P = new URLSearchParams(location.hash.slice(1));
 function esc(v) {
   return String(v == null ? '' : v)
@@ -5229,7 +5229,7 @@ function autoFeedCard() {
   const txLine = af && af.txAppliedAt ? `<div class="hsub" style="margin:4px 0 0">거래 내역 자동 반영 ${esc(String(af.txAppliedAt).slice(5, 10).replace('-', '/'))}${af.txSkip === 'older_than_phone' ? ' · 이번 자료는 폰보다 오래돼 건너뜀' : ''}</div>` : '';
   const btns = wr ? `<div class="btns">${cfg.driveClientId ? `<button data-feeddrive="1">${FEED_UI.needAuth ? 'Drive 연결하고 받기' : 'Drive에서 받기'}</button>` : ''}<button data-feedfile="1">암호문 파일 열기</button><button data-feedscan="1">📷 PC QR 찍기</button></div>
   <div class="btns"><input id="feed-key-in" type="password" autocomplete="off" spellcheck="false" placeholder="QR이 안 되면 키 글(HBK1.…) 붙여 넣기" style="flex:1;min-width:0"><button data-feedkeysave="1">키 넣기</button></div>` : '<div class="hsub">이 창은 보기 전용이에요</div>';
-  return `<div class="card" data-key="autofeed-card"><div class="day first">🖥️ PC 자동 자료</div><div class="hsub" style="margin:0">${keyLine} · ${when}</div>${txLine}${diffHtml}${invHtml}${FEED_UI.last ? `<div class="hsub" style="margin:6px 0 0" data-feedmsg="1">${esc(FEED_UI.last)}</div>` : ''}${btns}<div class="hsub" style="margin:6px 0 0">Drive엔 잠긴 파일만 있어요 · 푸는 키는 이 폰과 PC에만</div></div>`;
+  return `<div class="card" data-key="autofeed-card"><div class="day first">🖥️ PC 자동 자료</div><div class="hsub" style="margin:0">${keyLine} · ${when}</div>${txLine}${diffHtml}${invHtml}${FEED_UI.last ? `<div class="hsub" style="margin:6px 0 0" data-feedmsg="1">${esc(FEED_UI.last)}</div>` : ''}${btns}${cfg.driveClientId && FEED_UI.needAuth && wr ? '<div class="hsub" style="margin:6px 0 0" data-feedauthnote="1">처음 Drive 연결 때 Google이 \'확인되지 않은 앱\' 경고를 띄울 수 있어요 · 대표님이 만든 앱(hb-money)이라 \'고급\' → \'hb-money(으)로 이동\'을 누르면 돼요</div>' : ''}<div class="hsub" style="margin:6px 0 0">Drive엔 잠긴 파일만 있어요 · 푸는 키는 이 폰과 PC에만</div></div>`;
 }
 
 // ── 뱅샐 파일 처리(폰 안 .xlsx/.csv 읽기 → 내역·질문·구독·+3밥 반영)
