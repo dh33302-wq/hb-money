@@ -5,13 +5,13 @@
 <meta name="theme-color" content="#F3F3F1">
 <meta name="robots" content="noindex">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="은행앱">
+<meta name="apple-mobile-web-app-title" content="HB뱅크">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" sizes="32x32" href="favicon-32.png">
 <link rel="icon" sizes="64x64" href="favicon-64.png">
 <link rel="icon" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<title>HB 은행앱</title>
+<title>HB뱅크</title>
 <style>
 /* 4px 격자(11:50): 여백 0·4·8·12·16·24·32만 / 글자 24·16·15·12·11 / 줄 높이 32·24·20·16 */
 :root{color-scheme:light only;--bg:#F3F3F1;--box:#FFFFFF;--main:#FFFBE0;--mainb:#FEE300;--btn:#F1F1EF;--t:#1E1E1E;--t2:#6B6B6B;--red:#D93636;--green:#1E7A3C;--orange:#B34700;--sl:50%}
@@ -469,9 +469,9 @@ body.dk .scr-lock-box{background:#182032;color:#f3f4f6}
 <script src="feed_config.js"></script>
 <script src="feed.js"></script>
 <script>
-// ── HB 은행앱 본체 (BUILD 39)
+// ── HB뱅크 본체 (BUILD 41)
 // 절대 규칙: 저장소·껍데기 코드에는 실제 돈 숫자와 예시 돈 숫자를 일절 넣지 않는다(초기 상태 전부 0원).
-const BUILD_NO = 39;
+const BUILD_NO = 41;
 const P = new URLSearchParams(location.hash.slice(1));
 function esc(v) {
   return String(v == null ? '' : v)
@@ -1314,7 +1314,7 @@ function buildUnverifiedScreenHtml() {
     : '저장 상태를 확인하지 못했어요. 다시 불러오기를 눌러 주세요. 확인 전까지 이전 금액이 정상처럼 보이지 않도록 모든 금액·잔액·확인 여부를 가렸어요.';
   const btnTxt = _unverifiedReloadInFlight ? '저장 상태 다시 확인하는 중…' : '🔄 저장본 다시 불러오기';
   const disAttr = _unverifiedReloadInFlight ? ' disabled' : '';
-  return `<div class="demo" data-key="uv-demo">HB 은행앱 BUILD ${BUILD_NO} · 저장 상태 확인 필요</div>` +
+  return `<div class="demo" data-key="uv-demo">HB뱅크 BUILD ${BUILD_NO} · 저장 상태 확인 필요</div>` +
     `<div class="uv-card" data-key="unverified-screen" data-unverified-screen="1" role="alert">` +
       `<div class="uv-head"><b>저장 상태를 확인하지 못했어요</b><span class="uv-badge">확인 필요 · 읽기 전용</span></div>` +
       `<div class="uv-desc">${esc(desc)}</div>` +
@@ -3619,7 +3619,7 @@ function home() {
     ? `<div class="top"><button class="gear" data-go="set" aria-label="설정">⚙️</button><div class="lb">이번 달 · 주식에서 채울 돈</div><div class="big" style="color:#B0B0AC">●●●●●●원</div><div class="bad">⚠️ 검산이 안 맞아요 — 숫자를 숨겼어요</div></div>`
     : `<div class="top"><button class="gear" data-go="set" aria-label="설정">⚙️</button><div class="lb">이번 달 · 주식에서 채울 돈</div><div class="big${shortVal <= 0 ? ' ok0' : ''}" id="shortAmt" data-v="${shortVal}">${shortVal < 0 ? `0원 (남는 돈 ${w(-shortVal)})` : w(shortVal)}</div><span class="ok">✅ 검산 통과 · 오늘 ${esc(C.checkedAt)}</span></div>`;
   const row = (a, i) => `<div class="row" data-i="${i}" data-key="acc-row-${i}">${badger(i, 40, i === 0)}<div class="mid"><div class="amt${a.bal < 0 ? ' neg' : ''}">${isBad ? '●●●●원' : w(a.bal)}</div><div class="nm">${esc(a.n)}</div></div>${bubble(i, a)}<span class="chev">${ST.open.includes(i) ? '▲' : '▼'}</span></div>${ST.open.includes(i) && !isBad ? det(a, i) : ''}`;
-  const headNote = `HB 은행앱 BUILD ${BUILD_NO} · 숫자는 이 폰 안에만 저장 · 오늘 ${CTX.today.slice(5).replace('-', '/')}(${WD[dt(CTX.today).getDay()]})`;
+  const headNote = `HB뱅크 BUILD ${BUILD_NO} · 숫자는 이 폰 안에만 저장 · 오늘 ${CTX.today.slice(5).replace('-', '/')}(${WD[dt(CTX.today).getDay()]})`;
   return `<div class="demo">${esc(headNote)}</div>${legacyCodeNotice()}${soonBanner()}${moodBar()}${P.get('q') === '0' ? '' : qcard()}${top}${goalsCard()}
   <div class="maincard">${row(ACC[0], 0)}</div><div class="list">${ACC.slice(1).map((a, k) => `<div class="acc">${row(a, k + 1)}</div>`).join('')}</div>`;
 }
@@ -4273,7 +4273,7 @@ function confirmCodeSheet() {
     <div class="note">확인한 코드만 지연 시세 조회에 사용되며, 수량·평단가·금액은 외부로 나가지 않아요</div>
   </div>`;
 }
-function skHead(D) { return `<div class="demo">HB 은행앱 · ${D.demo ? '가짜 숫자(배치 시험용)' : '폰 안 저장 전용(숫자만, 그래프 없음)'}</div>`; }
+function skHead(D) { return `<div class="demo">HB뱅크 · ${D.demo ? '가짜 숫자(배치 시험용)' : '폰 안 저장 전용(숫자만, 그래프 없음)'}</div>`; }
 function stocks() { const D = SKD, C = skCalc(D); return skHead(D) + legacyCodeNotice() + skTop(D, C) + skBuckets(D) + skWeight(D, C) + skTable(D, C) + skRulesCard(D, C) + skNews(D) + skDiary(D); }
 function stocksSplit() { const D = SKD, C = skCalc(D); return [skHead(D) + legacyCodeNotice() + skTop(D, C) + skBuckets(D) + skWeight(D, C) + skTable(D, C) + skRulesCard(D, C) + skNews(D) + skDiary(D), '<h1>🧭 리밸런싱 계획</h1>' + skRebal(D)]; }
 function skCheck(f) {
@@ -5743,7 +5743,7 @@ document.addEventListener('click', async e => {
         closeEditAccForm();
       }
     })) === true;
-    if (savedOk) flashToast('이 폰의 은행앱 기록을 모두 비웠어요');
+    if (savedOk) flashToast('이 폰의 HB뱅크 기록을 모두 비웠어요');
     else if (!isUnverifiedState()) flashToast('저장하지 못했어요. 다시 시도해 주세요.');
     return;
   }

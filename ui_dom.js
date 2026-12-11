@@ -1,4 +1,4 @@
-// HB 은행앱 고정 셸 + 부분 DOM 갱신(morphdom 계약 구현) + 포인터/포커스/선택/IME 보존 (BUILD 36 · Phase 2)
+// HB뱅크 고정 셸 + 부분 DOM 갱신(morphdom 계약 구현) + 포인터/포커스/선택/IME 보존 (BUILD 36 · Phase 2)
 // - 5개 고정 셸: #robar-host, #toast-host, #modal-host, #nav, #app (호스트 자체는 절대 교체하지 않음)
 // - getNodeKey: id || data-key 기반 안정 노드 재사용
 // - onBeforeNodeDiscarded: pointerdown 타깃 및 조상·포커스 입력창·IME 조합 요소 삭제/이동 차단 + 종료 시 지연 갱신 재개

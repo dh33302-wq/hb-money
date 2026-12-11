@@ -1,4 +1,4 @@
-// HB 은행앱 계산 엔진 — finance\tools\카드계산\card_calc.py 와 원 단위·소수 첫째 자리까지 동일한 순수 함수
+// HB뱅크 계산 엔진 — finance\tools\카드계산\card_calc.py 와 원 단위·소수 첫째 자리까지 동일한 순수 함수
 // 주의: 이 파일에는 개인 돈 숫자를 절대 넣지 않는다(계산 규칙만 포함).
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();

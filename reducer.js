@@ -1,4 +1,4 @@
-// HB 은행앱 순수 상태 전이 엔진 (BUILD 36 · Phase 1)
+// HB뱅크 순수 상태 전이 엔진 (BUILD 36 · Phase 1)
 // - 7종 Command: PATCH_FIELDS, PATCH_QUOTES, SET_CONFIRM, IMPORT_STOCKS, REPLACE_STATE, RESET_STATE, SYNC_INGRESS
 // - 순수 함수: 입력 latestRoot를 절대 변이하지 않으며, DOM/저장소/네트워크 부수효과가 없다.
 // - Node.js(단위 시험) 및 브라우저(PWA) 공용 UMD 모듈.

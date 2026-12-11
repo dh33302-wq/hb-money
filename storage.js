@@ -1,4 +1,4 @@
-// HB 은행앱 저장소 계층 (BUILD 36 · Phase 1)
+// HB뱅크 저장소 계층 (BUILD 36 · Phase 1)
 // - IDB v2 단일 readwrite 트랜잭션(root_v2) + tx.oncomplete 확정
 // - 구형 v1(kv + localStorage) 원자적·멱등 이전(원본 보존, 실패/부재 구분, 모호한 충돌 시 읽기 전용 정지)
 // - 구판(BUILD 35) / 신판 혼합 버전 차단(Web Locks + BroadcastChannel 프로브 + 구판 인계 거부 + onblocked/onversionchange)

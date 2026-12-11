@@ -1,4 +1,4 @@
-// HB 은행앱 단일 저장소 Store (BUILD 36 · Phase 1)
+// HB뱅크 단일 저장소 Store (BUILD 36 · Phase 1)
 // - 단일 쓰기 경로: enqueueOp(opSeq) -> withStorageLock -> readRoot -> HBReducer.reduce -> commitRootAtomic(tx.oncomplete) -> 불변 스냅샷 교체/알림
 // - 복원/초기화 시 접수 순번(opSeq) 기준으로 선행 대기만 폐기하고 후행 대기는 보존
 // - 실패/abort/QuotaExceeded 시 성공 표시·메모리 확정 금지, 대기 보존 및 백오프 재시도

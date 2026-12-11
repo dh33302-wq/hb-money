@@ -1,4 +1,4 @@
-// HB 은행앱 구독·20일 예산 기간·AI 요금제 계획 엔진 (순수 함수, 오프라인·폰 안 전용)
+// HB뱅크 구독·20일 예산 기간·AI 요금제 계획 엔진 (순수 함수, 오프라인·폰 안 전용)
 // 절대 규칙: 이 파일에는 개인·예시 돈 숫자를 절대 넣지 않는다.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();

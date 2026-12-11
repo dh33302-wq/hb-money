@@ -1,6 +1,6 @@
 {
-  "name": "HB 은행앱",
-  "short_name": "은행앱",
+  "name": "HB뱅크",
+  "short_name": "HB뱅크",
   "description": "이번 달 통장 카드·모자란 돈 (폰 안 전용)",
   "id": "./",
   "start_url": "./",

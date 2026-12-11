@@ -1,4 +1,4 @@
-// HB 은행앱 창 간 동기화 · 단일 쓰기 창 · 초안 보존 계층 (BUILD 36 · Phase 2)
+// HB뱅크 창 간 동기화 · 단일 쓰기 창 · 초안 보존 계층 (BUILD 36 · Phase 2)
 // - Web Locks API 단일 쓰기 창 (미지원 시 안전하지 않은 LS lease 대신 읽기 전용 안전 모드 격하)
 // - BroadcastChannel + 버전 힌트 (유실 전제: 시작 · focus/visibilitychange · 인계 · 조회 전 저장소 재읽기)
 // - 구판(schemaVer < 2) 쓰기 인계 요청 거부

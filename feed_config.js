@@ -1,4 +1,4 @@
-// HB 은행앱 PC 자동 자료 설정 (비밀값 아님)
+// HB뱅크 PC 자동 자료 설정 (비밀값 아님)
 // driveClientId: Google Cloud에서 만든 'OAuth 웹 클라이언트 ID'(공개돼도 되는 식별자). 비어 있으면 Drive 자동 받기는 꺼지고,
 //                '암호문 파일 열기'(폰 파일 고르기 → Google Drive 선택)로만 받는다.
 //                38판(2026-12-10): 대표가 만든 Google Cloud 프로젝트 hb-money의 웹 클라이언트(테스트 모드, 테스트 사용자 = 대표 계정, 범위 drive.readonly).

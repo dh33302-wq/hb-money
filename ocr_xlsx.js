@@ -1,4 +1,4 @@
-// HB 은행앱 폰 안 전용 도구 모음: 로컬 내장 Tesseract 한국어 OCR + 뱅샐(.xlsx/.csv) 파서 (BUILD 36 · 저장소 로직은 storage.js로 완전 분리)
+// HB뱅크 폰 안 전용 도구 모음: 로컬 내장 Tesseract 한국어 OCR + 뱅샐(.xlsx/.csv) 파서 (BUILD 36 · 저장소 로직은 storage.js로 완전 분리)
 // 절대 규칙: 모든 이미지·파일·돈 숫자는 기기 안에서만 처리하며, 이 코드 파일에도 예시 돈 숫자를 두지 않는다.
 (function (root) {
   'use strict';
