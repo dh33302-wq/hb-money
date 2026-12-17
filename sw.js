@@ -1,5 +1,5 @@
 // HB뱅크 서비스 워커: 오프라인 열림 보장 전용(Tesseract 한국어 OCR 엔진 포함 · OS 공유 POST/매니페스트 재작성 없음)
-const CACHE_NAME = 'hb-money-shell-v44';
+const CACHE_NAME = 'hb-money-shell-v45';
 const CACHE_PREFIX = 'hb-money-shell-';
 const SHELL_FILES = [
   './',

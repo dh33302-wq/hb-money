@@ -858,6 +858,8 @@
 
   // ── SYNC_INGRESS 본체 (순수 함수 · 시험 가능)
   const FEED_SCHEMA = 'hb-money-feed/1';
+  // 자료를 어느 형식으로 풀어 저장했는지. 새 칸(예산 plan·거래 분류 cls)을 모르는 옛 판이 먼저 받은 자료는 같은 번호라도 한 번 다시 푼다.
+  const FEED_APPLY_VER = 2;
   const FIXED_OUT_PATH_RE = /^acc\.\d+\.itId\.[A-Za-z0-9_-]{1,64}\.out$/;
   const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -928,7 +930,10 @@
     }
     const state = clone(baseRoot.state);
     const prev = (state.autoFeed && typeof state.autoFeed === 'object' && !Array.isArray(state.autoFeed)) ? state.autoFeed : {};
-    if (prev.feedId === p.feedId) return { ok: false, discarded: true, reason: 'feed_already_applied' };
+    const sameApplyVer = prev.v === FEED_APPLY_VER;
+    // 옛 판이 이미 받은 같은 자료를 다시 풀 때는 빠진 예산·거래 분류만 채운다. 잔액·출금 표시는 그 뒤 직접 고쳤을 수 있어 건드리지 않는다.
+    const refill = !sameApplyVer && prev.feedId === p.feedId;
+    if (sameApplyVer && prev.feedId === p.feedId) return { ok: false, discarded: true, reason: 'feed_already_applied' };
     if (typeof prev.asOf === 'string' && prev.asOf && String(p.asOf) < prev.asOf) {
       return { ok: false, discarded: true, reason: 'feed_older_than_applied' };
     }
@@ -953,14 +958,15 @@
     const manualAtMap = (state.balManualAt && typeof state.balManualAt === 'object' && !Array.isArray(state.balManualAt)) ? state.balManualAt : {};
     const fallbackManualAt = (typeof state.lastCapture === 'string' && state.lastCapture) ? state.lastCapture : '';
     const defaultFeedBalAt = (typeof p.balancesAt === 'string' && p.balancesAt) ? p.balancesAt : '';
-    const balMark = {};
+    const keepMap = v => ((v && typeof v === 'object' && !Array.isArray(v)) ? clone(v) : {});
+    const balMark = refill ? keepMap(prev.balMark) : {};
     const balAt = Object.assign({}, prevBalAt);
-    const fills = {};
-    const fillAt = {};
-    const diffs = [];
+    const fills = refill ? keepMap(prev.fills) : {};
+    const fillAt = refill ? keepMap(prev.fillAt) : {};
+    const diffs = refill && Array.isArray(prev.diffs) ? clone(prev.diffs) : [];
     const undoBal = {};
     let balApplied = 0;
-    const balFills = Array.isArray(draft.balFills) ? draft.balFills : [];
+    const balFills = !refill && Array.isArray(draft.balFills) ? draft.balFills : [];
     for (const f of balFills) {
       const idx = f && Number.isInteger(f.accIdx) ? f.accIdx : -1;
       const val = f && typeof f.value === 'number' && Number.isFinite(f.value) ? Math.round(f.value) : null;
@@ -1014,9 +1020,10 @@
       const hash = String(tx.hash || '');
       if (!feedMax) txSkip = 'no_dates';
       else if (phoneMax && feedMax < phoneMax) txSkip = 'older_than_phone';
-      else if (hash && prev.txHash === hash) txSkip = 'same_file';
+      else if (sameApplyVer && hash && prev.txHash === hash) txSkip = 'same_file';
       else {
-        const ch = Array.isArray(tx.changes) ? tx.changes : [];
+        const sameTxFile = Boolean(hash && prev.txHash === hash);
+        const ch = (Array.isArray(tx.changes) ? tx.changes : []).filter(c => !(sameTxFile && c && typeof c.path === 'string' && FIXED_OUT_PATH_RE.test(c.path)));
         const okPaths = ch.every(c => c && typeof c.path === 'string' && (['spend', 'qhist', 'qtx', 'recurTx'].includes(c.path) || FIXED_OUT_PATH_RE.test(c.path)));
         if (!okPaths) return { ok: false, reason: 'ingress_forbidden_path' };
         for (const c of ch) {
@@ -1035,7 +1042,8 @@
           }
         }
         // 밥 증가분은 최신 pm 위에 '변경만' 더한다
-        if (Array.isArray(tx.pmGain)) {
+        // (옛 판이 이미 더한 같은 파일을 다시 풀 때는 더하지 않는다)
+        if (Array.isArray(tx.pmGain) && !sameTxFile) {
           const base = Array.isArray(state.pm) ? state.pm.slice() : [0, 0, 0, 0, 0, 0, 0];
           undo.pm = base.slice();
           state.pm = base.map((m, i) => {
@@ -1080,7 +1088,7 @@
 
     const keep = (v, n) => (Array.isArray(v) ? clone(v.slice(0, n)) : []);
     state.autoFeed = {
-      v: 1,
+      v: FEED_APPLY_VER,
       feedId: p.feedId,
       asOf: String(p.asOf),
       appliedAt: cur.nowIso,
