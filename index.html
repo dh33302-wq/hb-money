@@ -435,6 +435,7 @@ body.dk .scr-lock-box{background:#182032;color:#f3f4f6}
 @keyframes scrspin{to{transform:rotate(360deg)}}
 .toast-host{position:fixed;bottom:calc(76px + env(safe-area-inset-bottom, 0px));left:50%;transform:translateX(-50%);z-index:9900;width:min(420px,calc(100vw - 24px));pointer-events:none}
 .toast-host[hidden]{display:none!important}
+.swap-app{position:fixed;bottom:calc(80px + env(safe-area-inset-bottom, 0px));left:50%;transform:translateX(-50%);z-index:9800;white-space:nowrap;border:0;border-radius:999px;padding:12px 18px;background:#1B1B1F;color:#fff;font-size:14px;line-height:20px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .toast-host .toast{margin:0;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,.18)}
 .draft-conflict{margin:8px 0;padding:10px 12px;border-radius:12px;background:#FFF4D6;color:#5C3D00;border:1px solid #F0C451;font-size:12px;line-height:17px}
 .draft-conflict .dc-btns{display:flex;gap:6px;margin-top:6px}
@@ -794,6 +795,7 @@ nav#nav a.on .nav-ic{background:var(--yel-soft);border-color:var(--yel-bd)}
 <input type="file" id="in-subplan" accept=".json,application/json" hidden>
 <input type="file" id="in-loveimg" accept="image/*" hidden>
 <input type="file" id="in-feed" accept=".enc,application/octet-stream,application/json,text/plain" hidden>
+<script>try { navigator.locks.request('hb-self-update', { mode: 'shared' }, () => new Promise(() => {})).catch(() => {}); } catch (_) {}</script>
 <script src="vendor/ocr/tesseract.min.js"></script>
 <script src="calc.js"></script>
 <script src="subs.js"></script>
@@ -808,9 +810,9 @@ nav#nav a.on .nav-ic{background:var(--yel-soft);border-color:var(--yel-bd)}
 <script src="feed_config.js"></script>
 <script src="feed.js"></script>
 <script>
-// ── HB뱅크 본체 (BUILD 43)
+// ── HB뱅크 본체 (BUILD 44)
 // 절대 규칙: 저장소·껍데기 코드에는 실제 돈 숫자와 예시 돈 숫자를 일절 넣지 않는다(초기 상태 전부 0원).
-const BUILD_NO = 43;
+const BUILD_NO = 44;
 const P = new URLSearchParams(location.hash.slice(1));
 function esc(v) {
   return String(v == null ? '' : v)
@@ -2655,6 +2657,69 @@ var SAVED_PER = null;
 function isBankEditingNow() {
   return Boolean(ST.editAcc >= 0 || ST.skHoldOpen || (ST.prepSheet && !ST.prepSheet.autoFold));
 }
+// 새 판 적용: 이 화면에서 입력한 것이 없고 저장도 끝났을 때만 저절로 바꾼다. 아니면 '바꾸기' 단추를 띄워 동현이 고른다.
+let _lastTouchAt = 0;
+let _typedHere = false;
+let _swReloadWanted = false;
+let _swapChosen = false;
+let _storageBusy = 0;
+function isSavingNow() {
+  return _storageBusy > 0 || hasPendingSaveChanges() || isScreenLocked();
+}
+function canSwapAppNow() {
+  if (isSavingNow()) return false;
+  if (_swapChosen) return true;
+  return !_typedHere && !isBankEditingNow() && !ST.skConfirm && Date.now() - _lastTouchAt > 3000;
+}
+function showSwapButton(on) {
+  let el = document.getElementById('swapApp');
+  if (!on) { if (el) el.remove(); return; }
+  if (el) return;
+  el = document.createElement('button');
+  el.id = 'swapApp';
+  el.type = 'button';
+  el.className = 'swap-app';
+  el.textContent = '새 화면으로 바꾸기 (저장 먼저)';
+  el.addEventListener('click', () => { _swapChosen = true; el.textContent = '바꾸는 중…'; });
+  document.body.appendChild(el);
+}
+function startAppAutoUpdate(reg) {
+  if (!reg) return;
+  const sw = navigator.serviceWorker;
+  let hadController = Boolean(sw.controller);
+  const step = () => {
+    if (!_swReloadWanted && !(reg.waiting && hadController)) return;
+    if (!canSwapAppNow()) {
+      showSwapButton(_swapChosen || _typedHere || isBankEditingNow() || Boolean(ST.skConfirm));
+      return;
+    }
+    if (_swReloadWanted) {
+      _swReloadWanted = false;
+      location.reload();
+    } else {
+      reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+    }
+  };
+  // 다시 여는 것은 새 판이 실제로 넘겨받은 순간 한 번뿐이다(판 번호를 비교해 다시 열면 설치가 겹칠 때 되풀이된다).
+  sw.addEventListener('controllerchange', () => {
+    if (hadController) _swReloadWanted = true;
+    hadController = true;
+    step();
+  });
+  ['pointerdown', 'keydown', 'wheel', 'touchmove'].forEach(t => window.addEventListener(t, () => { _lastTouchAt = Date.now(); }, { passive: true, capture: true }));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') reg.update().catch(() => {});
+  });
+  setInterval(step, 2000);
+  setInterval(() => { reg.update().catch(() => {}); }, 30 * 60 * 1000);
+}
+['input', 'change', 'paste'].forEach(t => window.addEventListener(t, () => {
+  _typedHere = true;
+  if (_swapChosen) { // 단추를 누른 뒤 또 입력했으면 바꾸기를 취소하고 단추를 다시 보인다
+    _swapChosen = false;
+    showSwapButton(false);
+  }
+}, { passive: true, capture: true }));
 function refreshTodayIfNeeded(opts) {
   if (P.get('d')) return false;
   const nowYmd = todayLocal();
@@ -3210,7 +3275,12 @@ function enqueueSaveOp(fn) {
 
 async function withStorageLock(fn, lockOpts) {
   if (window.HBStorage && typeof window.HBStorage.withStorageLock === 'function') {
-    return await window.HBStorage.withStorageLock(fn, lockOpts);
+    _storageBusy += 1;
+    try {
+      return await window.HBStorage.withStorageLock(fn, lockOpts);
+    } finally {
+      _storageBusy -= 1;
+    }
   }
   const err = new Error('LOCK_UNAVAILABLE');
   err.code = 'LOCK_UNAVAILABLE';
@@ -8053,6 +8123,7 @@ function pushAlertCard() {
   if (!window.HBFeed) return '';
   const cfg = window.HBFeed.getConfig();
   const hasKey = typeof window.HBFeed.isValidVapidPublicKey === 'function' && window.HBFeed.isValidVapidPublicKey(cfg.pushVapidPublicKey);
+  if (!hasKey && !PUSH_UI.subscribed) return ''; // 웹 푸시는 보류(12/12) — 공개키가 없으면 안 보인다
   let statusLine = '아침 요약(1건) · 보유 ±5% 변동(3건) · 20일 예산 제안(1건)만 받아요';
   if (PUSH_UI.supported === false) statusLine = '이 브라우저에서는 웹 푸시를 지원하지 않아요(HTTPS · Chrome PWA 필요)';
   else if (PUSH_UI.permission === 'denied') statusLine = '알림 권한이 꺼져 있어요 · 브라우저 사이트 설정에서 허용해 주세요';
@@ -10343,7 +10414,6 @@ Object.assign(window, {
   // 서비스 워커 등록은 기존 저장 데이터·모듈 오류와 무관하게 항상 실행
   try {
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
       navigator.serviceWorker.addEventListener('message', ev => {
         const d = ev && ev.data;
         if (!d || d.type !== 'HB_PUSH_NAV' || typeof d.url !== 'string') return;
@@ -10354,6 +10424,7 @@ Object.assign(window, {
           navigateTo(m[1]);
         }
       });
+      navigator.serviceWorker.register('./sw.js').then(startAppAutoUpdate).catch(() => {});
     }
   } catch (_) {}
 

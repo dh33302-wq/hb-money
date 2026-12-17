@@ -1,5 +1,5 @@
 // HB뱅크 서비스 워커: 오프라인 열림 보장 전용(Tesseract 한국어 OCR 엔진 포함 · OS 공유 POST/매니페스트 재작성 없음)
-const CACHE_NAME = 'hb-money-shell-v43';
+const CACHE_NAME = 'hb-money-shell-v44';
 const CACHE_PREFIX = 'hb-money-shell-';
 const SHELL_FILES = [
   './',
@@ -32,6 +32,26 @@ const SHELL_FILES = [
   'vendor/ocr/lang/kor.traineddata',
   'vendor/ocr/lang/eng.traineddata'
 ];
+
+// 43판까지의 화면은 새 판을 적용할 줄 몰라 계속 옛 판에 머무른다. 그때만 여기서 한 번 넘긴다.
+// 44판부터는 화면이 입력·저장 여부를 보고 스스로 바꾸므로 서비스 워커가 끼어들지 않는다.
+const FIRST_SELF_UPDATING_BUILD = 44;
+async function hasLegacyShell() {
+  return (await caches.keys()).some(k => {
+    const m = k.startsWith(CACHE_PREFIX) && /^v(\d+)/.exec(k.slice(CACHE_PREFIX.length));
+    return Boolean(m) && Number(m[1]) < FIRST_SELF_UPDATING_BUILD;
+  });
+}
+
+// 44판부터의 화면은 열리자마자 'hb-self-update' 잠금을 쥔다. 그런 화면이 하나라도 열려 있으면 아무 창도 강제로 다시 열지 않는다
+// (어느 창이 새 방식인지 서비스 워커에서 가릴 방법이 없다. 남은 옛 창은 다음에 열 때 새 판이 된다).
+async function legacyClients() {
+  if (!(await hasLegacyShell())) return [];
+  const held = (await self.navigator.locks.query()).held || [];
+  if (held.some(l => l.name === 'hb-self-update')) return [];
+  const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  return list.filter(c => c.url.startsWith(self.registration.scope));
+}
 
 async function fetchShellResponse(path) {
   const req = new Request(path, { cache: 'reload' });
@@ -84,9 +104,8 @@ self.addEventListener('install', event => {
     } finally {
       await caches.delete(tmpName).catch(() => {});
     }
-    // 구판 탭을 중간에 강제 교체하지 않도록 기존 열린 클라이언트(미제어 포함)가 없을 때만 즉시 활성화한다.
     const existingClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (existingClients.length === 0) {
+    if (existingClients.length === 0 || (await legacyClients()).length > 0) {
       await self.skipWaiting();
     }
   })());
@@ -100,8 +119,9 @@ self.addEventListener('message', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const legacy = await legacyClients();
     if (await isShellCacheComplete(CACHE_NAME)) {
-      const keys = await caches.keys();
       await Promise.all(
         keys
           .filter(k => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME)
@@ -109,6 +129,10 @@ self.addEventListener('activate', event => {
       );
     }
     await self.clients.claim();
+    // navigate()는 활성화가 끝나야 진행되므로 기다리지 않는다(기다리면 서로 멈춘다).
+    for (const c of legacy) {
+      c.navigate(c.url).catch(() => {});
+    }
   })());
 });
 
