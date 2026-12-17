@@ -2807,7 +2807,7 @@
   const FEED_KEY_DB = 'hb_money_feedkey';
   const FEED_KEY_STORE = 'k';
   const FEED_SESSION_KEYS = new Set(['hbFeedDriveToken', 'hbFeedOAuthState']);
-  const FEED_LOCAL_KEYS = new Set(['hbFeedSilentTryAt']);
+  const FEED_LOCAL_KEYS = new Set(['hbFeedSilentTryAt', 'hbUiLastMode']);
   function feedKeyDbOpen() {
     return new Promise((resolve, reject) => {
       const req = indexedDB.open(FEED_KEY_DB, 1);

@@ -89,7 +89,7 @@
 
       document.addEventListener('pointerdown', e => {
         if (!e || !e.target || typeof e.target.closest !== 'function') return;
-        const hit = e.target.closest('#robar-host button, #app button, #app a, #app [role="button"], #app label, #app .row[data-i], #app .sr[data-sr], #app .planopt[data-planopt], #app .soonbar, #app .moodbar, #app .c[data-day], #nav a, #modal-host button');
+        const hit = e.target.closest('#robar-host button, #topbar-host button, #app button, #app a, #app [role="button"], #app label, #app .row[data-i], #app .sr[data-sr], #app .planopt[data-planopt], #app .soonbar, #app .moodbar, #app .c[data-day], #nav a, #modal-host button');
         if (!hit || hit.disabled || hit.getAttribute('aria-disabled') === 'true') return;
         _activePointers.set(e.pointerId, hit);
         if (_pressGuardTimer) clearTimeout(_pressGuardTimer);

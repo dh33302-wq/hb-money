@@ -1,11 +1,12 @@
 // HB뱅크 서비스 워커: 오프라인 열림 보장 전용(Tesseract 한국어 OCR 엔진 포함 · OS 공유 POST/매니페스트 재작성 없음)
-const CACHE_NAME = 'hb-money-shell-v41';
+const CACHE_NAME = 'hb-money-shell-v43';
 const CACHE_PREFIX = 'hb-money-shell-';
 const SHELL_FILES = [
   './',
   'index.html',
   'calc.js',
   'subs.js',
+  'plan.js',
   'quotes.js',
   'storage.js',
   'reducer.js',
@@ -126,5 +127,126 @@ self.addEventListener('fetch', event => {
       if (cached) return cached;
     } catch (_) {}
     return fetch(event.request);
+  })());
+});
+
+// BUILD 42: 시세·분석 알림 웹 푸시(아침 요약 · 보유 변동 · 20일 예산 제안 · 기본 중요도, 버튼/외부 이동/금액 노출 없음)
+const SAFE_PUSH_URL_RE = /^\.\/(?:#v=(?:home|subs|todo|feed|stocks|set))?$/;
+const SAFE_PUSH_TAG_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+const DEFAULT_PUSH_TITLE = 'HB뱅크 알림';
+const DEFAULT_PUSH_BODY = '새 시세·분석 알림이 있어요 · 앱에서 확인해 주세요';
+const ALLOWED_PUSH_TITLES = Object.freeze({
+  morning_summary: 'HB뱅크 아침 요약',
+  holding_move: 'HB뱅크 보유 변동',
+  budget_tip: 'HB뱅크 예산 제안'
+});
+const PUSH_FORBIDDEN_MONEY_RE = /(?:\d{1,3}(?:,\d{3})+|\d+(?:[.,]\d+)?\s*(?:원|천원|만원|억원|조원|달러|불|센트|유로|엔|위안|파운드)|[₩￦$€£¥￥¢]\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*[₩￦$€£¥￥¢]|\b(?:USD|KRW|EUR|JPY|GBP|CNY|RMB|HKD|TWD|AUD|CAD|CHF|SGD|USDT|USDC|BTC|ETH)\s*[:=\-]?\s*\d+(?:[.,]\d+)?|\b(?:US|HK|NT|CA|AU|SG)\$\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:USD|KRW|EUR|JPY|GBP|CNY|RMB|HKD|TWD|AUD|CAD|CHF|SGD|USDT|USDC|BTC|ETH)\b|(?<![A-Za-z0-9.])\d+\.\d+(?!\s*%)(?![A-Za-z]))/i;
+const PUSH_FORBIDDEN_EXTRA_RE = /(?:\d{3,}-\d{2,}|\d{8,}|결제\s*(?:승인|완료|취소|알림)|일시불|할부|출금|입금|잔액|잔여\s*한도|승인\s*번호|계좌\s*번호|카드\s*번호|인증\s*번호|보안\s*코드|매수\s*추천|매도\s*추천|추천\s*종목|시장\s*뉴스|속보|즉시\s*매수|즉시\s*매도|자동\s*주문|송금\s*하기|이체\s*하기|\(광고\)|\[광고\])/i;
+const PUSH_BODY_PATTERNS = Object.freeze({
+  morning_summary: /^(?:시세·분석 알림 연결 확인 · 금액은 앱에서 확인|보유 \d{1,3}종목(?: · 최대 변동 [+-]?\d{1,3}\.\d%)? · 20일 주기\(\d{1,2}\/20~\d{1,2}\/19\) \d{1,2}일차(?: · 예정 \d{1,3}건)? · 금액은 앱에서 확인)$/,
+  holding_move: /^(?:보유 종목|보유종목\((?:\d{6}|[A-Z]{1,6}(?:\.[A-Z]{1,2})?)\)|[가-힣A-Za-z0-9&._\-()+ ]{1,36}\((?:\d{6}|[A-Z]{1,6}(?:\.[A-Z]{1,2})?)\)) [+-]\d{1,3}\.\d% 변동 · 앱에서 보유 현황 확인$/,
+  budget_tip: /^(?:(?:새 20일 주기\(\d{1,2}\/20~\d{1,2}\/19\) 시작|다음 20일 주기\(\d{1,2}\/20~\d{1,2}\/19\) D-[1-3])(?: · 예정 \d{1,3}건)? · 앱에서 예산 확인|20일 주기\(\d{1,2}\/20~\d{1,2}\/19\) \d{1,2}일차 · 지출 페이스 \d{1,3}% · 앱에서 지출 점검|20일 주기\(\d{1,2}\/20~\d{1,2}\/19\) 3일 내 예정 \d{1,3}건 · 앱에서 구독 확인)$/
+});
+
+function fallbackPushPayload() {
+  return {
+    title: DEFAULT_PUSH_TITLE,
+    body: DEFAULT_PUSH_BODY,
+    tag: 'hb-money-push',
+    url: './'
+  };
+}
+
+function parsePushPayload(event) {
+  if (!event || !event.data || typeof event.data.json !== 'function') {
+    return fallbackPushPayload();
+  }
+  let parsed = null;
+  try {
+    parsed = event.data.json();
+  } catch (_) {
+    // 일반 텍스트·손상 JSON 등 형식 밖 입력은 그대로 띄우지 않고 고정 문구만 표시
+    return fallbackPushPayload();
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.v !== 1) {
+    return fallbackPushPayload();
+  }
+  for (const fk of ['actions', 'raw', 'account', 'balance', 'amount', 'price', 'value', 'qty', 'avg']) {
+    if (Object.prototype.hasOwnProperty.call(parsed, fk)) {
+      return fallbackPushPayload();
+    }
+  }
+  const kind = typeof parsed.kind === 'string' ? parsed.kind : '';
+  if (!Object.prototype.hasOwnProperty.call(ALLOWED_PUSH_TITLES, kind)) {
+    return fallbackPushPayload();
+  }
+  const title = typeof parsed.title === 'string' ? parsed.title : '';
+  const body = typeof parsed.body === 'string' ? parsed.body : '';
+  if (title !== ALLOWED_PUSH_TITLES[kind]) {
+    return fallbackPushPayload();
+  }
+  if (!body || body.length > 120 || /[\r\n\t]/.test(body)) {
+    return fallbackPushPayload();
+  }
+  const combined = `${title} ${body}`;
+  if (PUSH_FORBIDDEN_MONEY_RE.test(combined) || PUSH_FORBIDDEN_EXTRA_RE.test(combined)) {
+    return fallbackPushPayload();
+  }
+  const bodyRe = PUSH_BODY_PATTERNS[kind];
+  if (!bodyRe || !bodyRe.test(body)) {
+    return fallbackPushPayload();
+  }
+  if (kind === 'holding_move') {
+    const labelPart = body.replace(/ [+-]\d{1,3}\.\d% 변동 · 앱에서 보유 현황 확인$/, '');
+    const nameBeforeCode = labelPart.replace(/\((?:\d{6}|[A-Z]{1,6}(?:\.[A-Z]{1,2})?)\)$/, '');
+    if (/\d{5,}/.test(nameBeforeCode)) {
+      return fallbackPushPayload();
+    }
+  }
+  const tag = (typeof parsed.tag === 'string' && SAFE_PUSH_TAG_RE.test(parsed.tag)) ? parsed.tag : 'hb-money-push';
+  const url = (typeof parsed.url === 'string' && SAFE_PUSH_URL_RE.test(parsed.url)) ? parsed.url : './';
+  return { title, body, tag, url };
+}
+
+self.addEventListener('push', event => {
+  const msg = parsePushPayload(event);
+  event.waitUntil(
+    self.registration.showNotification(msg.title, {
+      body: msg.body,
+      icon: 'icon-192.png',
+      badge: 'favicon-64.png',
+      tag: msg.tag,
+      data: { url: msg.url }
+    })
+  );
+});
+
+self.addEventListener('notificationclick', event => {
+  if (event && event.notification && typeof event.notification.close === 'function') {
+    event.notification.close();
+  }
+  const rawUrl = event && event.notification && event.notification.data && typeof event.notification.data.url === 'string'
+    ? event.notification.data.url
+    : './';
+  const safeRel = SAFE_PUSH_URL_RE.test(rawUrl) ? rawUrl : './';
+  const targetUrl = new URL(safeRel, self.location.href).href;
+
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clients) {
+      try {
+        if (new URL(client.url).origin === self.location.origin) {
+          if (typeof client.postMessage === 'function') {
+            client.postMessage({ type: 'HB_PUSH_NAV', url: safeRel });
+          }
+          if (typeof client.focus === 'function') {
+            return await client.focus();
+          }
+        }
+      } catch (_) {}
+    }
+    if (self.clients && typeof self.clients.openWindow === 'function') {
+      return self.clients.openWindow(targetUrl);
+    }
   })());
 });

@@ -24,6 +24,14 @@
     try { return JSON.parse(JSON.stringify(v)); } catch (_) { return v; }
   }
 
+  function getHBPlan() {
+    if (global.HBPlan && typeof global.HBPlan.applyOp === 'function') return global.HBPlan;
+    if (typeof require === 'function') {
+      try { return require('./plan.js'); } catch (_) {}
+    }
+    return null;
+  }
+
   function normCode(raw) {
     if (typeof raw !== 'string') return '';
     if (global.HBQuotes && typeof global.HBQuotes.normalizeConfirmedCode === 'function') {
@@ -152,6 +160,8 @@
       userConfirmedCodes: [],
       importedConfirmedCodes: [],
       pending_unconfirm: [],
+      budgetPlan: null,
+      balManualAt: {},
       resetEpoch: 0,
       restoreEpoch: 0
     };
@@ -166,13 +176,50 @@
     };
   }
 
+  // 옛 판이 적은 연도 없는 출금 표시(MM/DD)를 저장된 때 기준으로 한 번만 YYYY-MM-DD로 굳힌다.
+  // 그대로 두면 다음 해 같은 날에 '이미 나감'으로 잘못 읽힌다.
+  function normalizeFixedOut(state, src) {
+    if (!state || !Array.isArray(state.acc)) return state;
+    const from = src || state, per = from.per || {};
+    const isYmd = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    const localYmd = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    const savedMs = typeof from.savedAt === 'string' ? Date.parse(from.savedAt) : NaN;
+    // 이미 나간 날은 저장한 날보다 뒤일 수 없다
+    const limit = localYmd(Number.isFinite(savedMs) ? savedMs : Date.now());
+    const ref = !Number.isFinite(savedMs) && isYmd(per.end) && per.end < limit ? per.end : limit;
+    for (const a of state.acc) {
+      for (const x of (a && Array.isArray(a.it) ? a.it : [])) {
+        const m = x && typeof x.out === 'string' ? /^(\d{1,2})[/-](\d{1,2})$/.exec(x.out.trim()) : null;
+        if (!m) continue;
+        const md = `${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+        const inPer = isYmd(per.start) && isYmd(per.end)
+          ? [per.start, per.end].map(p => `${p.slice(0, 4)}-${md}`).find(d => d >= per.start && d <= per.end && d <= limit) : null;
+        const y = Number(ref.slice(0, 4));
+        x.out = inPer || (`${y}-${md}` <= ref ? `${y}-${md}` : `${y - 1}-${md}`);
+      }
+    }
+    return state;
+  }
+
+  function parseIsoTimeMs(s) {
+    if (typeof s !== 'string') return null;
+    const t = s.trim();
+    if (!t) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
+      const ms = Date.parse(t + 'T00:00:00+09:00');
+      return Number.isFinite(ms) ? ms : null;
+    }
+    const ms = Date.parse(t);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
   // 허용되지 않는 섹션 통째 덮기 / 행 번호 경로 차단
   function validatePatchChange(ch) {
     if (!ch || typeof ch !== 'object' || typeof ch.path !== 'string' || !ch.path) {
       return { ok: false, reason: 'invalid_change_entry' };
     }
     const p = ch.path;
-    if (p === 'acc' || p === 'skd' || p === 'skd.accounts') {
+    if (p === 'acc' || p === 'skd' || p === 'skd.accounts' || p === 'budgetPlan') {
       return { ok: false, reason: 'forbidden_whole_section_patch:' + p };
     }
     if (/^skd\.accounts\.\d+\.items\.\d+/.test(p)) {
@@ -187,10 +234,23 @@
     return { ok: true };
   }
 
-  function applySingleFieldChange(state, deviceConfirmed, ch) {
+  function applySingleFieldChange(state, deviceConfirmed, ch, ctx) {
     const p = ch.path;
     const v = ch.value;
     const op = ch.op || '';
+
+    // 0) 예산 준비(state.budgetPlan) — 항목·일괄·되돌리기 델타 명령만 허용
+    if (p.startsWith('budgetPlan.')) {
+      const planMod = getHBPlan();
+      if (!planMod) return { applied: false, planReason: 'plan_module_unavailable' };
+      const res = planMod.applyOp(state.budgetPlan, { op, value: v }, {
+        appAccounts: Array.isArray(state.acc) ? state.acc : [],
+        nowIso: ctx && typeof ctx.nowIso === 'string' ? ctx.nowIso : ''
+      });
+      if (!res || !res.ok) return { applied: false, planReason: (res && res.reason) || 'plan_op_failed' };
+      state.budgetPlan = res.plan;
+      return { applied: true };
+    }
 
     // 1) 계좌 필드 및 계좌 항목 (ID 기반 — acc.it 및 acc.items 모두 지원)
     if (p.startsWith('acc.')) {
@@ -201,6 +261,14 @@
       }
       if (parts.length === 3 && (parts[2] === 'bal' || parts[2] === 'filled' || parts[2] === 'name' || parts[2] === 'bank' || parts[2] === 'note' || parts[2] === 'goal')) {
         state.acc[ai][parts[2]] = clone(v);
+        if (parts[2] === 'bal') {
+          if (!state.balManualAt || typeof state.balManualAt !== 'object' || Array.isArray(state.balManualAt)) {
+            state.balManualAt = {};
+          }
+          state.balManualAt[String(ai)] = (typeof ch.at === 'string' && ch.at)
+            ? ch.at
+            : ((ctx && typeof ctx.nowIso === 'string' && ctx.nowIso) ? ctx.nowIso : new Date().toISOString());
+        }
         return { applied: true };
       }
       if (parts[2] === 'item' || parts[2] === 'itId') {
@@ -428,11 +496,16 @@
       const targets = v === 'all' ? Object.keys(af.fills).map(Number) : [Number(v)];
       let n = 0;
       af.balMark = (af.balMark && typeof af.balMark === 'object') ? af.balMark : {};
+      af.balAt = (af.balAt && typeof af.balAt === 'object') ? af.balAt : {};
+      const fillAt = (af.fillAt && typeof af.fillAt === 'object') ? af.fillAt : {};
       for (const ai of targets) {
         const val = af.fills[String(ai)];
         if (!Number.isInteger(ai) || ai < 0 || !Array.isArray(state.acc) || !state.acc[ai] || typeof val !== 'number' || !Number.isFinite(val)) continue;
         state.acc[ai].bal = val;
         af.balMark[String(ai)] = val;
+        if (typeof fillAt[String(ai)] === 'string' && fillAt[String(ai)]) {
+          af.balAt[String(ai)] = fillAt[String(ai)];
+        }
         n++;
       }
       if (Array.isArray(af.diffs)) af.diffs = af.diffs.filter(d => !(d && targets.includes(d.accIdx)));
@@ -443,7 +516,7 @@
       if (!state.cancel.includes(v)) state.cancel.push(v);
       return { applied: true };
     }
-    const directKeys = ['income', 'includeClaude', 'pm', 'streak', 'lastCapture', 'lastBanksalad', 'legacyCodeNoticeShown', 'spend', 'qhist', 'qtx', 'recurTx'];
+    const directKeys = ['income', 'includeClaude', 'pm', 'streak', 'lastCapture', 'lastBanksalad', 'legacyCodeNoticeShown', 'spend', 'qhist', 'qtx', 'recurTx', 'balManualAt'];
     if (directKeys.includes(p)) {
       state[p] = (p === 'includeClaude' || p === 'legacyCodeNoticeShown') ? Boolean(v) : clone(v);
       return { applied: true };
@@ -460,6 +533,7 @@
     const baseRoot = (latestRoot && typeof latestRoot === 'object' && latestRoot.state)
       ? clone(latestRoot)
       : createEmptyRoot(ctx && ctx.defaultStateSnapshot);
+    normalizeFixedOut(baseRoot.state);
 
     const curRev = Number.isInteger(baseRoot.rev) && baseRoot.rev >= 0 ? baseRoot.rev : 0;
     const curResetEpoch = Number.isInteger(baseRoot.resetEpoch) && baseRoot.resetEpoch >= 0 ? baseRoot.resetEpoch : 0;
@@ -482,17 +556,19 @@
       let appliedCount = 0;
       let missingStock = false;
       let missingAccItem = false;
+      let lastPlanReason = '';
       for (const ch of cmd.changes) {
         if (Number.isInteger(ch.baseRestoreEpoch) && ch.baseRestoreEpoch < curRestoreEpoch) {
           continue;
         }
-        const r = applySingleFieldChange(nextState, nextConfirmed, ch);
+        const r = applySingleFieldChange(nextState, nextConfirmed, ch, { nowIso });
         if (r.applied) appliedCount++;
         if (r.missingStock) missingStock = true;
         if (r.missingAccItem) missingAccItem = true;
+        if (r.planReason) lastPlanReason = r.planReason;
       }
       if (appliedCount === 0) {
-        return { ok: false, discarded: true, reason: missingStock ? 'missing_stock' : (missingAccItem ? 'missing_acc_item' : 'no_op'), missingStock, missingAccItem };
+        return { ok: false, discarded: true, reason: missingStock ? 'missing_stock' : (missingAccItem ? 'missing_acc_item' : (lastPlanReason || 'no_op')), missingStock, missingAccItem };
       }
       nextState.savedAt = nowIso;
       nextState.resetEpoch = curResetEpoch;
@@ -695,6 +771,12 @@
       const nextState = clone(resolvedSnapshot);
       ensureUniqueStockIds(nextState.skd);
       ensureUniqueAccItemIds(nextState.acc);
+      if (nextState.budgetPlan && typeof nextState.budgetPlan === 'object' && !Array.isArray(nextState.budgetPlan)) {
+        const planMod = getHBPlan();
+        nextState.budgetPlan = planMod ? planMod.normalizePlan(nextState.budgetPlan, nextState.acc) : nextState.budgetPlan;
+      } else {
+        nextState.budgetPlan = null;
+      }
       const nextRestoreEpoch = curRestoreEpoch + 1;
       // B11① 핵심: 전체 백업 안의 userConfirmedCodes는 자동 승인하지 않고 importedConfirmedCodes로 분리.
       // 부분 JSON(한 달 기준/이번달 계산/증권 점검표/요금제 계획)은 기존 기기 확인 목록을 보존한다.
@@ -742,6 +824,8 @@
       nextState.importedConfirmedCodes = [];
       nextState.pending_unconfirm = [];
       nextState.legacyCodeNoticeShown = false;
+      if (nextState.budgetPlan === undefined) nextState.budgetPlan = null;
+      if (nextState.balManualAt === undefined) nextState.balManualAt = {};
       nextState.resetEpoch = nextResetEpoch;
       nextState.restoreEpoch = nextRestoreEpoch;
       nextState.savedAt = nowIso;
@@ -865,8 +949,14 @@
     const nextConfirmed = normCodeList(baseRoot.deviceConfirmed);
     const accList = Array.isArray(state.acc) ? state.acc : [];
     const prevMark = (prev.balMark && typeof prev.balMark === 'object') ? prev.balMark : {};
+    const prevBalAt = (prev.balAt && typeof prev.balAt === 'object') ? prev.balAt : {};
+    const manualAtMap = (state.balManualAt && typeof state.balManualAt === 'object' && !Array.isArray(state.balManualAt)) ? state.balManualAt : {};
+    const fallbackManualAt = (typeof state.lastCapture === 'string' && state.lastCapture) ? state.lastCapture : '';
+    const defaultFeedBalAt = (typeof p.balancesAt === 'string' && p.balancesAt) ? p.balancesAt : '';
     const balMark = {};
+    const balAt = Object.assign({}, prevBalAt);
     const fills = {};
+    const fillAt = {};
     const diffs = [];
     const undoBal = {};
     let balApplied = 0;
@@ -876,12 +966,33 @@
       const val = f && typeof f.value === 'number' && Number.isFinite(f.value) ? Math.round(f.value) : null;
       if (idx < 0 || !accList[idx] || val === null || fills[idx] !== undefined) continue;
       fills[idx] = val;
+      const feedAtStr = (f && typeof f.at === 'string' && f.at)
+        ? f.at
+        : ((f && f.src === 'notify') ? String(p.asOf || '') : defaultFeedBalAt);
+      if (feedAtStr) fillAt[idx] = feedAtStr;
+      const feedAtMs = parseIsoTimeMs(feedAtStr);
       const curBal = accList[idx].bal;
       const marked = Object.prototype.hasOwnProperty.call(prevMark, String(idx)) ? prevMark[String(idx)] : undefined;
       if (curBal === val) {
         balMark[idx] = val;
+        if (feedAtStr) balAt[idx] = feedAtStr;
+      } else if (feedAtMs !== null) {
+        const mAtStr = (typeof manualAtMap[String(idx)] === 'string' && manualAtMap[String(idx)]) ? manualAtMap[String(idx)] : fallbackManualAt;
+        const manualMs = parseIsoTimeMs(mAtStr);
+        const curFeedAtMs = (marked !== undefined && curBal === marked) ? parseIsoTimeMs(prevBalAt[String(idx)] || '') : null;
+        const newerThanManual = manualMs === null || feedAtMs > manualMs;
+        const newerThanPrevAuto = curFeedAtMs === null || feedAtMs >= curFeedAtMs;
+        if ((marked !== undefined && curBal === marked && newerThanPrevAuto) || (newerThanManual && newerThanPrevAuto)) {
+          undoBal[idx] = curBal;
+          accList[idx].bal = val;
+          balMark[idx] = val;
+          balAt[idx] = feedAtStr;
+          balApplied++;
+        } else {
+          diffs.push({ accIdx: idx, feed: val, cur: (typeof curBal === 'number' && Number.isFinite(curBal)) ? curBal : null });
+        }
       } else if (marked !== undefined && curBal === marked) {
-        // 지난번 자동 값 그대로(대표가 손대지 않음) → 새 자동 값으로 갱신
+        // 시각을 모르면 기존 규칙 유지: 지난번 자동 값 그대로 → 새 자동 값으로 갱신
         undoBal[idx] = curBal;
         accList[idx].bal = val;
         balMark[idx] = val;
@@ -940,6 +1051,33 @@
       }
     }
 
+    // 예산 자료 `plan` 칸: 없으면 그대로 두고, 틀리면 plan 칸만 버리고 나머지 자료는 반영
+    let planApplied = false;
+    let planDropped = false;
+    let planDropReason = '';
+    if (p.plan !== undefined) {
+      const planMod = getHBPlan();
+      if (!planMod) {
+        planDropped = true;
+        planDropReason = 'plan_module_unavailable';
+      } else {
+        const pv = planMod.validateFeedPlan(p.plan);
+        if (!pv.ok) {
+          planDropped = true;
+          planDropReason = pv.reason || 'plan_invalid';
+        } else {
+          const mr = planMod.mergeFeedPlan(state.budgetPlan, p.plan, accList, { nowIso: cur.nowIso });
+          if (mr && mr.ok) {
+            state.budgetPlan = mr.plan;
+            planApplied = true;
+          } else {
+            planDropped = true;
+            planDropReason = (mr && mr.reason) || 'plan_merge_failed';
+          }
+        }
+      }
+    }
+
     const keep = (v, n) => (Array.isArray(v) ? clone(v.slice(0, n)) : []);
     state.autoFeed = {
       v: 1,
@@ -953,7 +1091,10 @@
       debts: pickList(p.debts, 100, DEBT_FIELDS),  // 39판: 보내는 칸은 모두 받는다(계약 문서)
       totals: (p.totals && typeof p.totals === 'object') ? clone(p.totals) : {},
       fills,
+      fillAt,
       balMark,
+      balAt,
+      balancesAt: defaultFeedBalAt,
       diffs,
       ambiguous: keep(draft.ambiguous, 20),
       // 39판: 알림 수집 칸(계약 문서 pc_notify/CONTRACT_PC_PHONE.md) — 이 경로(잠금 안 SYNC_INGRESS)에서만 쓴다
@@ -961,6 +1102,8 @@
       holdings: Array.isArray(p.holdings) ? pickList(p.holdings, 300, HOLD_FIELDS) : null,
       review: pickList(p.review, 200, REVIEW_FIELDS),
       notify: pickNotify(p.notify),
+      planAt: planApplied ? String(p.plan.fetchedAt || '') : (prev.planAt || ''),
+      planDropReason: planDropped ? planDropReason : '',
       txHash: txApplied ? String(tx.hash || '') : (prev.txHash || ''),
       txMaxDate: txApplied ? String(tx.maxDate || '') : (prev.txMaxDate || ''),
       txAppliedAt: txApplied ? cur.nowIso : (prev.txAppliedAt || ''),
@@ -981,11 +1124,12 @@
         state,
         deviceConfirmed: nextConfirmed.slice()
       },
-      meta: { balApplied, diffs: diffs.length, txApplied, txSkip }
+      meta: { balApplied, diffs: diffs.length, txApplied, txSkip, planApplied, planDropped, planDropReason }
     };
   }
 
   const HBReducer = {
+    normalizeFixedOut,
     reduceSyncIngress,
     maxTxDate,
     SCHEMA_VER,

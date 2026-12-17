@@ -717,7 +717,8 @@
     let y = ref.y;
     if (ref.m === 1 && om === 12) y = ref.y - 1;
     else if (ref.m === 12 && om === 1) y = ref.y + 1;
-    const cand = formatYMD(y, om, od);
+    let cand = formatYMD(y, om, od);
+    if (isValidYMD(cand) && isValidYMD(today) && cand > today) cand = formatYMD(y - 1, om, od); // 나간 날은 오늘보다 뒤일 수 없다
     return isValidYMD(cand) ? cand : null;
   }
 
@@ -1390,9 +1391,17 @@
       if (!Array.isArray(obj.spend)) return { ok: false, error: '백업 spend는 배열이어야 해요' };
       for (let i = 0; i < obj.spend.length; i++) {
         const r = obj.spend[i];
-        if (!Array.isArray(r) || r.length < 5 || !isValidYMD(r[0]) || !Number.isInteger(r[1]) || r[1] < 0 || r[1] >= 7 || typeof r[2] !== 'string' || typeof r[3] !== 'string' || !isNonNegNum(r[4])) {
+        if (!Array.isArray(r) || r.length < 5 || !isValidYMD(r[0]) || !Number.isInteger(r[1]) || r[1] < -1 || r[1] >= 7 || typeof r[2] !== 'string' || typeof r[3] !== 'string' || !isNonNegNum(r[4])) {
           return { ok: false, error: `백업 spend[${i}] 형식이 올바르지 않아요` };
         }
+        if (r.length > 7 && r[7] !== undefined && r[7] !== null && typeof r[7] !== 'boolean' && typeof r[7] !== 'string' && !isPlainObject(r[7])) {
+          return { ok: false, error: `백업 spend[${i}][7] 형식이 올바르지 않아요` };
+        }
+      }
+    }
+    if (obj.balManualAt !== undefined && obj.balManualAt !== null) {
+      if (!isPlainObject(obj.balManualAt) || !Object.values(obj.balManualAt).every(v => typeof v === 'string')) {
+        return { ok: false, error: '백업 balManualAt은 문자열 맵이어야 해요' };
       }
     }
     for (const tk of ['qtx', 'qhist']) {
@@ -1445,6 +1454,17 @@
     if (obj.subPlan !== undefined && obj.subPlan !== null) {
       const spChk = validateSubsPlan(obj.subPlan);
       if (!spChk.ok) return { ok: false, error: `백업 안 subPlan 오류: ${spChk.error}` };
+    }
+    if (obj.budgetPlan !== undefined && obj.budgetPlan !== null) {
+      const planMod = (typeof globalThis !== 'undefined' && globalThis.HBPlan && typeof globalThis.HBPlan.validateStoredPlan === 'function')
+        ? globalThis.HBPlan
+        : (typeof require === 'function' ? (() => { try { return require('./plan.js'); } catch (_) { return null; } })() : null);
+      if (planMod) {
+        const bpChk = planMod.validateStoredPlan(obj.budgetPlan);
+        if (!bpChk.ok) return bpChk;
+      } else if (!isPlainObject(obj.budgetPlan) || obj.budgetPlan.v !== 1) {
+        return { ok: false, error: '백업 budgetPlan 형식이 올바르지 않아요' };
+      }
     }
     if (obj.set !== undefined) {
       if (!isPlainObject(obj.set)) return { ok: false, error: '백업 set은 객체여야 해요' };

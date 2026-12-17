@@ -145,7 +145,17 @@
     }
     const v = validateFeed(obj);
     if (!v.ok) return { ok: false, reason: 'invalid_feed:' + v.reason };
-    return { ok: true, feed: obj, kid: env.kid };
+    const ret = { ok: true, feed: obj, kid: env.kid };
+    if (v.planDropped) {
+      ret.planDropped = true;
+      ret.planDropReason = v.planDropReason;
+    }
+    if (v.clsDropped) {
+      if (obj && obj.tx && typeof obj.tx === 'object') delete obj.tx.cls;
+      ret.clsDropped = true;
+      ret.clsDropReason = v.clsDropReason;
+    }
+    return ret;
   }
 
   // ── 풀린 요약 검증 (모양·크기만, 값의 옳고 그름은 판단하지 않음)
@@ -156,6 +166,111 @@
     balances: 300, invest: 300, loans: 100, debts: 100, balEst: 300, holdings: 300, review: 200,
     name: 120, at: 40, code: 20, broker: 40, note: 120, inst: 40, why: 200
   });
+  const PLAN_LIMITS = Object.freeze({
+    accounts: 40, items: 400, income: 60, id: 64, key: 64, name: 120, at: 40
+  });
+  const CLS_LIMITS = Object.freeze({
+    names: 200, nameLen: 40
+  });
+  const CLS_GROUPS = new Set(['living', 'fixed', 'hb', 'shared', 'transfer', 'income', 'none']);
+  function validateTxCls(rows, cls, planAccCount) {
+    if (!cls || typeof cls !== 'object' || Array.isArray(cls)) return { ok: false, reason: 'cls_not_object' };
+    if (cls.v !== 1) return { ok: false, reason: 'cls_version' };
+    if (!Array.isArray(cls.names) || cls.names.length > CLS_LIMITS.names) return { ok: false, reason: 'cls_names' };
+    for (const nm of cls.names) {
+      if (!nm || typeof nm !== 'object' || Array.isArray(nm)) return { ok: false, reason: 'cls_name_shape' };
+      if (typeof nm.g !== 'string' || !CLS_GROUPS.has(nm.g)) return { ok: false, reason: 'cls_unknown_group' };
+      if (typeof nm.n !== 'string' || nm.n.length > CLS_LIMITS.nameLen) return { ok: false, reason: 'cls_name_len' };
+      if (nm.c !== undefined && nm.c !== null && (typeof nm.c !== 'string' || nm.c.length > CLS_LIMITS.nameLen)) return { ok: false, reason: 'cls_cat_len' };
+      if (nm.r !== undefined && typeof nm.r !== 'boolean') return { ok: false, reason: 'cls_refund_type' };
+    }
+    if (!Array.isArray(cls.codes) || !Array.isArray(cls.acc)) return { ok: false, reason: 'cls_arrays' };
+    const rList = Array.isArray(rows) ? rows : [];
+    let hIdx = -1;
+    for (let i = 0; i < Math.min(rList.length, 30); i++) {
+      const r = (rList[i] || []).map(x => String(x || '').trim());
+      if (r.includes('날짜') && r.includes('금액')) { hIdx = i; break; }
+    }
+    const dataLen = hIdx >= 0 ? Math.max(0, rList.length - (hIdx + 1)) : Math.max(0, rList.length - 1);
+    if (cls.codes.length !== dataLen || cls.acc.length !== dataLen) return { ok: false, reason: 'cls_length' };
+    const maxAcc = (Number.isInteger(planAccCount) && planAccCount >= 0) ? planAccCount : PLAN_LIMITS.accounts;
+    for (let i = 0; i < dataLen; i++) {
+      const c = cls.codes[i];
+      if (!Number.isInteger(c) || c < 0 || c >= cls.names.length) return { ok: false, reason: 'cls_code_oob' };
+      const a = cls.acc[i];
+      if (!Number.isInteger(a) || a < -1 || a >= maxAcc) return { ok: false, reason: 'cls_acc_oob' };
+    }
+    return { ok: true };
+  }
+  function getPlanModule() {
+    if (root && root.HBPlan && typeof root.HBPlan.validateFeedPlan === 'function') return root.HBPlan;
+    if (typeof require === 'function') {
+      try { return require('./plan.js'); } catch (_) {}
+    }
+    return null;
+  }
+  function isValidYmdSimple(s) {
+    if (typeof s !== 'string') return false;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (!m) return false;
+    const y = +m[1], mo = +m[2], d = +m[3];
+    if (mo < 1 || mo > 12 || d < 1) return false;
+    const leap = (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
+    const md = [0, 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo];
+    return d <= md;
+  }
+  function validatePlan(p) {
+    const pm = getPlanModule();
+    if (pm) return pm.validateFeedPlan(p);
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return { ok: false, reason: 'plan_not_object' };
+    if (p.v !== 1) return { ok: false, reason: 'plan_version' };
+    if (typeof p.fetchedAt !== 'string' || p.fetchedAt.length > PLAN_LIMITS.at || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(p.fetchedAt)) return { ok: false, reason: 'plan_fetchedAt' };
+    if (!Array.isArray(p.accounts) || p.accounts.length > PLAN_LIMITS.accounts) return { ok: false, reason: 'plan_accounts' };
+    const accIds = new Set();
+    for (const a of p.accounts) {
+      if (!a || typeof a !== 'object' || Array.isArray(a)) return { ok: false, reason: 'plan_account_item' };
+      if (typeof a.id !== 'string' || !a.id.trim() || a.id.length > PLAN_LIMITS.id || typeof a.name !== 'string' || !a.name.trim() || a.name.length > PLAN_LIMITS.name) return { ok: false, reason: 'plan_account_fields' };
+      if (a.shared !== undefined && typeof a.shared !== 'boolean') return { ok: false, reason: 'plan_account_shared' };
+      if (accIds.has(a.id)) return { ok: false, reason: 'plan_account_dup_id' };
+      accIds.add(a.id);
+    }
+    if (!Array.isArray(p.items) || p.items.length > PLAN_LIMITS.items) return { ok: false, reason: 'plan_items' };
+    const seenItems = new Set();
+    const types = new Set(['spend', 'fixed', 'extra']);
+    for (const it of p.items) {
+      if (!it || typeof it !== 'object' || Array.isArray(it)) return { ok: false, reason: 'plan_item_shape' };
+      if (typeof it.key !== 'string' || !it.key.trim() || it.key.length > PLAN_LIMITS.key) return { ok: false, reason: 'plan_item_key' };
+      if (typeof it.name !== 'string' || !it.name.trim() || it.name.length > PLAN_LIMITS.name) return { ok: false, reason: 'plan_item_name' };
+      if (it.accId !== null && (typeof it.accId !== 'string' || !it.accId.trim() || it.accId.length > PLAN_LIMITS.id || !accIds.has(it.accId))) return { ok: false, reason: 'plan_item_accId' };
+      if (typeof it.amount !== 'number' || !Number.isSafeInteger(it.amount) || it.amount < 0) return { ok: false, reason: 'plan_item_amount' };
+      if (it.date !== null && it.date !== undefined && !isValidYmdSimple(it.date)) return { ok: false, reason: 'plan_item_date' };
+      if (it.nextPay !== null && it.nextPay !== undefined && !isValidYmdSimple(it.nextPay)) return { ok: false, reason: 'plan_item_nextPay' };
+      if (!isValidYmdSimple(it.period) || it.period.slice(8, 10) !== '20') return { ok: false, reason: 'plan_item_period' };
+      if (!types.has(it.type)) return { ok: false, reason: 'plan_item_type' };
+      if (typeof it.repeat !== 'boolean' || typeof it.off !== 'boolean' || typeof it.paid !== 'boolean') return { ok: false, reason: 'plan_item_flags' };
+      const pair = it.key + '\0' + it.period;
+      if (seenItems.has(pair)) return { ok: false, reason: 'plan_item_dup_key_period' };
+      seenItems.add(pair);
+    }
+    if (p.income !== undefined) {
+      if (!Array.isArray(p.income) || p.income.length > PLAN_LIMITS.income) return { ok: false, reason: 'plan_income' };
+      const seenInc = new Set();
+      for (const inc of p.income) {
+        if (!inc || typeof inc !== 'object' || Array.isArray(inc)) return { ok: false, reason: 'plan_income_shape' };
+        if (typeof inc.key !== 'string' || !inc.key.trim() || inc.key.length > PLAN_LIMITS.key) return { ok: false, reason: 'plan_income_key' };
+        if (typeof inc.name !== 'string' || !inc.name.trim() || inc.name.length > PLAN_LIMITS.name) return { ok: false, reason: 'plan_income_name' };
+        if (inc.accId !== null && (typeof inc.accId !== 'string' || !inc.accId.trim() || inc.accId.length > PLAN_LIMITS.id || !accIds.has(inc.accId))) return { ok: false, reason: 'plan_income_accId' };
+        if (typeof inc.amount !== 'number' || !Number.isSafeInteger(inc.amount) || inc.amount < 0) return { ok: false, reason: 'plan_income_amount' };
+        if (inc.date !== null && inc.date !== undefined && !isValidYmdSimple(inc.date)) return { ok: false, reason: 'plan_income_date' };
+        if (!isValidYmdSimple(inc.period) || inc.period.slice(8, 10) !== '20') return { ok: false, reason: 'plan_income_period' };
+        if (typeof inc.done !== 'boolean') return { ok: false, reason: 'plan_income_done' };
+        const pair = inc.key + '\0' + inc.period;
+        if (seenInc.has(pair)) return { ok: false, reason: 'plan_income_dup_key_period' };
+        seenInc.add(pair);
+      }
+    }
+    return { ok: true };
+  }
   const L = FEED_LIMITS;
   const isStr = (v, max) => typeof v === 'string' && v.length <= max;
   const isNum = v => typeof v === 'number' && Number.isFinite(v);
@@ -216,8 +331,37 @@
         if (!it || typeof it !== 'object' || !isStr(it.at, L.at) || !isStr(it.inst, L.inst) || !isStr(it.why, L.why)) return { ok: false, reason: 'review_item' };
       }
     }
+    if (f.balancesAt !== undefined && f.balancesAt !== null) {
+      if (!isStr(f.balancesAt, L.at) || !/^\d{4}-\d{2}-\d{2}/.test(f.balancesAt)) return { ok: false, reason: 'balancesAt' };
+    }
     if (f.notify !== undefined && (!f.notify || typeof f.notify !== 'object' || Array.isArray(f.notify))) return { ok: false, reason: 'notify' };
-    return { ok: true };
+    // 예산 자료 `plan` 칸(PLAN_CONTRACT): 틀리면 자료 전체가 아니라 plan 칸만 버리고 이유를 남긴다
+    let planDropped = false;
+    let planDropReason = '';
+    let planAccCount = null;
+    if (f.plan !== undefined) {
+      const pv = validatePlan(f.plan);
+      if (!pv.ok) {
+        planDropped = true;
+        planDropReason = pv.reason;
+      } else if (Array.isArray(f.plan.accounts)) {
+        planAccCount = f.plan.accounts.length;
+      }
+    }
+    // 거래 분류 `tx.cls` 칸(PLAN_CONTRACT): 틀리면 자료 전체가 아니라 cls 칸만 버리고 이유를 남긴다
+    let clsDropped = false;
+    let clsDropReason = '';
+    if (f.tx && f.tx.cls !== undefined) {
+      const cv = validateTxCls(f.tx.rows, f.tx.cls, planAccCount);
+      if (!cv.ok) {
+        clsDropped = true;
+        clsDropReason = cv.reason;
+      }
+    }
+    const res = { ok: true };
+    if (planDropped) { res.planDropped = true; res.planDropReason = planDropReason; }
+    if (clsDropped) { res.clsDropped = true; res.clsDropReason = clsDropReason; }
+    return res;
   }
 
   // ── 뱅샐 '재무현황' 통장 이름 → 앱 통장 칸(accIdx) 짝짓기
@@ -225,9 +369,10 @@
   function normName(s) {
     return String(s || '').replace(/[^0-9A-Za-z가-힣]/g, '').toUpperCase();
   }
-  function mapBalancesToAcc(balances, targets) {
+  function mapBalancesToAcc(balances, targets, feedMeta) {
     const list = Array.isArray(balances) ? balances : [];
     const tg = Array.isArray(targets) ? targets : [];
+    const fm = (feedMeta && typeof feedMeta === 'object') ? feedMeta : null;
     const used = new Set();
     const out = [];
     const ambiguous = [];
@@ -251,7 +396,14 @@
       }
       if (pick && !used.has(pick) && isNum(pick.amt)) {
         used.add(pick);
-        out.push({ accIdx: t.accIdx, value: Math.round(pick.amt), name: String(pick.name) });
+        const src = typeof pick.src === 'string' ? pick.src : '';
+        const at = src === 'notify'
+          ? (typeof pick.asOf === 'string' && pick.asOf ? pick.asOf : (fm && typeof fm.asOf === 'string' ? fm.asOf : ''))
+          : (fm && typeof fm.balancesAt === 'string' ? fm.balancesAt : '');
+        const entry = { accIdx: t.accIdx, value: Math.round(pick.amt), name: String(pick.name) };
+        if (src) entry.src = src;
+        if (at) entry.at = at;
+        out.push(entry);
       }
     }
     return { fills: out, ambiguous };
@@ -289,7 +441,11 @@
   // ── Drive 받기 (선택: 설정에 OAuth 웹 클라이언트 ID가 있을 때만)
   function getConfig() {
     const c = (root && root.HB_FEED_CONFIG && typeof root.HB_FEED_CONFIG === 'object') ? root.HB_FEED_CONFIG : {};
-    return { driveClientId: typeof c.driveClientId === 'string' ? c.driveClientId.trim() : '', autoSilentAuth: c.autoSilentAuth !== false };
+    return {
+      driveClientId: typeof c.driveClientId === 'string' ? c.driveClientId.trim() : '',
+      autoSilentAuth: c.autoSilentAuth !== false,
+      pushVapidPublicKey: typeof c.pushVapidPublicKey === 'string' ? c.pushVapidPublicKey.trim() : ''
+    };
   }
   const hs = () => (root && root.HBStorage) || null;
   function ssGet(k) { const s = hs(); return s ? s.feedSessionGet(k) : null; }
@@ -385,6 +541,123 @@
     return Object.assign({ hbcmd: 1 }, { cmd: c.cmd, ref: c.ref || '', n: c.n, at: c.at, sig: bytesToB64url(sig) });
   }
 
+  // ── 웹 푸시 구독 도우미 (BUILD 42 · 후보 A: PWA Push API + VAPID, 구독 식별자 로그·화면 출력 금지)
+  const ALLOWED_PUSH_HOSTS = new Set([
+    'fcm.googleapis.com',
+    'android.googleapis.com',
+    'updates.push.services.mozilla.com',
+    'web.push.apple.com'
+  ]);
+  const ALLOWED_PUSH_HOST_SUFFIXES = [
+    '.push.services.mozilla.com',
+    '.notify.windows.com',
+    '.push.apple.com'
+  ];
+  const STRICT_PUSH_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+  function isAllowedPushEndpoint(endpoint) {
+    const s = String(endpoint || '').trim();
+    if (!s || s.length > 2048 || /[\s\\\x00-\x1f]/.test(s)) return false;
+    let u;
+    try { u = new URL(s); } catch (_) { return false; }
+    if (u.protocol !== 'https:' || u.username || u.password || u.hash) return false;
+    if (u.port && u.port !== '443') return false;
+    const h = String(u.hostname || '').toLowerCase();
+    if (!h || h.endsWith('.') || !STRICT_PUSH_HOST_RE.test(h)) return false;
+    if (ALLOWED_PUSH_HOSTS.has(h)) return true;
+    return ALLOWED_PUSH_HOST_SUFFIXES.some(suf => h.endsWith(suf) && h.length > suf.length);
+  }
+  function vapidKeyToUint8Array(pubB64u) {
+    const s = String(pubB64u || '').trim();
+    if (!s || !/^[A-Za-z0-9_-]+={0,2}$/.test(s)) return null;
+    try {
+      const raw = b64urlToBytes(s);
+      if (raw.length !== 65 || raw[0] !== 0x04) return null;
+      return raw;
+    } catch (_) {
+      return null;
+    }
+  }
+  function isValidVapidPublicKey(pubB64u) {
+    return vapidKeyToUint8Array(pubB64u) !== null;
+  }
+  function extractPushSubscription(sub) {
+    if (!sub) return null;
+    const j = typeof sub.toJSON === 'function' ? sub.toJSON() : sub;
+    if (!j || typeof j !== 'object') return null;
+    const endpoint = typeof j.endpoint === 'string' ? j.endpoint.trim() : '';
+    const keys = (j.keys && typeof j.keys === 'object') ? j.keys : null;
+    const p256dh = keys && typeof keys.p256dh === 'string' ? keys.p256dh.trim() : '';
+    const auth = keys && typeof keys.auth === 'string' ? keys.auth.trim() : '';
+    if (!isAllowedPushEndpoint(endpoint) || !p256dh || !auth) return null;
+    let pBytes, aBytes;
+    try {
+      pBytes = b64urlToBytes(p256dh);
+      aBytes = b64urlToBytes(auth);
+    } catch (_) {
+      return null;
+    }
+    if (pBytes.length !== 65 || pBytes[0] !== 0x04 || aBytes.length !== 16) return null;
+    return { v: 1, endpoint, keys: { p256dh, auth } };
+  }
+  async function getPushStatus() {
+    const supported = typeof window !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      'PushManager' in window &&
+      typeof Notification !== 'undefined';
+    if (!supported) return { supported: false, permission: 'unsupported', subscribed: false };
+    const permission = Notification.permission || 'default';
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg || !reg.pushManager) return { supported: true, permission, subscribed: false };
+      const sub = await reg.pushManager.getSubscription();
+      return { supported: true, permission, subscribed: Boolean(sub) };
+    } catch (_) {
+      return { supported: true, permission, subscribed: false };
+    }
+  }
+  async function subscribeWebPush(vapidPubB64u) {
+    const st = await getPushStatus();
+    if (!st.supported) return { ok: false, reason: 'unsupported' };
+    const appServerKey = vapidKeyToUint8Array(vapidPubB64u);
+    if (!appServerKey) return { ok: false, reason: 'no_vapid_key' };
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      perm = await Notification.requestPermission();
+    }
+    if (perm !== 'granted') return { ok: false, reason: 'permission_' + String(perm || 'denied') };
+    const reg = await navigator.serviceWorker.ready;
+    if (!reg || !reg.pushManager) return { ok: false, reason: 'no_push_manager' };
+    let sub = await reg.pushManager.getSubscription();
+    let reused = false;
+    if (sub) {
+      const curKey = sub.options && sub.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+      const sameKey = curKey && curKey.length === appServerKey.length && curKey.every((b, i) => b === appServerKey[i]);
+      if (sameKey) reused = true;
+      else {
+        try { await sub.unsubscribe(); } catch (_) {}
+        sub = null;
+      }
+    }
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appServerKey });
+    }
+    const clean = extractPushSubscription(sub);
+    if (!clean) return { ok: false, reason: 'invalid_subscription' };
+    return { ok: true, subscription: clean, reused };
+  }
+  async function unsubscribeWebPush() {
+    const st = await getPushStatus();
+    if (!st.supported) return { ok: false, reason: 'unsupported' };
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg || !reg.pushManager) return { ok: true, unsubscribed: false };
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return { ok: true, unsubscribed: false };
+    const ok = await sub.unsubscribe();
+    return { ok: Boolean(ok), unsubscribed: Boolean(ok) };
+  }
+
   const HBFeed = {
     FEED_SCHEMA,
     FEED_FILE_NAME,
@@ -393,7 +666,11 @@
     open,
     parseEnvelope,
     validateFeed,
+    validatePlan,
+    validateTxCls,
     FEED_LIMITS,
+    PLAN_LIMITS,
+    CLS_LIMITS,
     parseKeyText,
     makeKeyText,
     keyIdOf,
@@ -411,6 +688,13 @@
     fetchLatestEnvelope,
     signCommand,
     cmdCanonical,
+    vapidKeyToUint8Array,
+    isValidVapidPublicKey,
+    isAllowedPushEndpoint,
+    extractPushSubscription,
+    getPushStatus,
+    subscribeWebPush,
+    unsubscribeWebPush,
     _b64: { bytesToB64, b64ToBytes, bytesToB64url, b64urlToBytes }
   };
 

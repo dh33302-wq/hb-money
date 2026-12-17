@@ -338,7 +338,41 @@
     return null;
   }
 
-  function extractTransactionsFromRows(rows) {
+  const CLS_LIMITS = Object.freeze({ names: 200, nameLen: 40, maxAcc: 40 });
+  const CLS_GROUPS = new Set(['living', 'fixed', 'hb', 'shared', 'transfer', 'income', 'none']);
+
+  function validateTxCls(rows, cls, planAccCount) {
+    if (!cls || typeof cls !== 'object' || Array.isArray(cls)) return { ok: false, reason: 'cls_not_object' };
+    if (cls.v !== 1) return { ok: false, reason: 'cls_version' };
+    if (!Array.isArray(cls.names) || cls.names.length > CLS_LIMITS.names) return { ok: false, reason: 'cls_names' };
+    for (const nm of cls.names) {
+      if (!nm || typeof nm !== 'object' || Array.isArray(nm)) return { ok: false, reason: 'cls_name_shape' };
+      if (typeof nm.g !== 'string' || !CLS_GROUPS.has(nm.g)) return { ok: false, reason: 'cls_unknown_group' };
+      if (typeof nm.n !== 'string' || nm.n.length > CLS_LIMITS.nameLen) return { ok: false, reason: 'cls_name_len' };
+      if (nm.c !== undefined && nm.c !== null && (typeof nm.c !== 'string' || nm.c.length > CLS_LIMITS.nameLen)) return { ok: false, reason: 'cls_cat_len' };
+      if (nm.r !== undefined && typeof nm.r !== 'boolean') return { ok: false, reason: 'cls_refund_type' };
+    }
+    if (!Array.isArray(cls.codes) || !Array.isArray(cls.acc)) return { ok: false, reason: 'cls_arrays' };
+    const rList = Array.isArray(rows) ? rows : [];
+    let hIdx = -1;
+    for (let i = 0; i < Math.min(rList.length, 30); i++) {
+      const r = (rList[i] || []).map(x => String(x || '').trim());
+      if (r.includes('날짜') && r.includes('금액')) { hIdx = i; break; }
+    }
+    if (hIdx < 0) return { ok: false, reason: 'cls_no_header' };
+    const dataLen = Math.max(0, rList.length - (hIdx + 1));
+    if (cls.codes.length !== dataLen || cls.acc.length !== dataLen) return { ok: false, reason: 'cls_length' };
+    const maxAcc = (Number.isInteger(planAccCount) && planAccCount >= 0) ? planAccCount : CLS_LIMITS.maxAcc;
+    for (let i = 0; i < dataLen; i++) {
+      const c = cls.codes[i];
+      if (!Number.isInteger(c) || c < 0 || c >= cls.names.length) return { ok: false, reason: 'cls_code_oob' };
+      const a = cls.acc[i];
+      if (!Number.isInteger(a) || a < -1 || a >= maxAcc) return { ok: false, reason: 'cls_acc_oob' };
+    }
+    return { ok: true };
+  }
+
+  function extractTransactionsFromRows(rows, clsOpt, opts) {
     let hIdx = -1;
     for (let i = 0; i < Math.min(rows.length, 30); i++) {
       const r = (rows[i] || []).map(x => String(x || '').trim());
@@ -355,27 +389,51 @@
     const cAmt = col(['금액']);
     const cPay = col(['결제수단', '계좌', '통장', '카드']);
 
+    const planAccCount = (opts && Number.isInteger(opts.planAccCount)) ? opts.planAccCount : null;
+    const validCls = (clsOpt !== undefined && clsOpt !== null && validateTxCls(rows, clsOpt, planAccCount).ok) ? clsOpt : null;
+    const hasNegAny = !validCls && rows.slice(hIdx + 1).some(x => Number(String((x && x[cAmt]) || '').replace(/[,원\s]/g, '')) < 0);
+
     const out = [];
     for (let i = hIdx + 1; i < rows.length; i++) {
+      const rowIdx = i - (hIdx + 1);
       const r = rows[i] || [];
       const d = normalizeYMD(r[cDate]);
       if (!d) continue;
       const tp = cType >= 0 ? String(r[cType] || '').trim() : '';
-      if (tp && (tp.includes('이체') || tp.includes('수입'))) continue;
 
       const rawAmt = String(r[cAmt] !== undefined ? r[cAmt] : '').replace(/[,원\s]/g, '');
       const numAmt = Math.round(Number(rawAmt));
       if (!Number.isFinite(numAmt) || numAmt === 0) continue;
-      if (!tp && numAmt > 0 && rows.slice(hIdx + 1).some(x => Number(String(x[cAmt] || '').replace(/[,원\s]/g, '')) < 0)) {
-        continue;
+
+      let txCls = null;
+      let isRefund = false;
+      if (validCls) {
+        const nm = validCls.names[validCls.codes[rowIdx]];
+        const accPlanIdx = validCls.acc[rowIdx];
+        if (!nm || nm.g === 'income' || nm.g === 'none') continue;
+        isRefund = Boolean(nm.r);
+        txCls = {
+          g: nm.g,
+          n: nm.n,
+          c: typeof nm.c === 'string' ? nm.c : '',
+          r: isRefund,
+          acc: accPlanIdx
+        };
+      } else {
+        if (tp && (tp.includes('이체') || tp.includes('수입'))) continue;
+        if (!tp && numAmt > 0 && hasNegAny) continue;
+        if (tp && (tp.includes('환불') || (tp.includes('지출') && numAmt > 0))) isRefund = true;
       }
+
       const amt = Math.abs(numAmt);
       const cat1 = cCat1 >= 0 ? String(r[cCat1] || '').trim() : '';
       const cat2 = cCat2 >= 0 ? String(r[cCat2] || '').trim() : '';
       const desc = cDesc >= 0 ? String(r[cDesc] || '').trim() : (cat2 || cat1 || '결제');
       const pay = cPay >= 0 ? String(r[cPay] || '').trim() : '';
 
-      out.push({ d, m: desc, amt, cat: cat2 || cat1, cat1, cat2, pay });
+      const item = { d, m: desc, amt, cat: cat2 || cat1, cat1, cat2, pay, refund: isRefund };
+      if (txCls) item.cls = txCls;
+      out.push(item);
     }
     return out;
   }
@@ -432,7 +490,7 @@
     if (/헬스|피트니스|짐/i.test(m + ' ' + c)) return { accIdx: 3, emoji: '🏋️', isDeliv: 0, fixedName: '헬스장' };
     if (/보험/i.test(m + ' ' + c)) return { accIdx: 4, emoji: '🛡️', isDeliv: 0, fixedName: '보험' };
     if (/통신|SKT|KT|LGU|알뜰폰/i.test(m + ' ' + c) && !/렌탈/i.test(m)) return { accIdx: 4, emoji: '📱', isDeliv: 0, fixedName: '통신' };
-    if (/YOUTUBE|유튜브/i.test(m)) return { accIdx: 5, emoji: '📺', isDeliv: 0, fixedName: '유튜브' };
+    if (/YOUTUBE|유튜브/i.test(m)) return { accIdx: 4, emoji: '📺', isDeliv: 0, fixedName: '유튜브' };
     if (/월세/i.test(m + ' ' + c)) return { accIdx: 5, emoji: '🏠', isDeliv: 0, fixedName: '월세' };
     if (/전기|수도|한전/i.test(m + ' ' + c)) return { accIdx: 5, emoji: '💡', isDeliv: 0, fixedName: '전기·수도' };
     if (/CLAUDE|ANTHROPIC|클로드/i.test(m)) return { accIdx: 6, emoji: '🤖', isDeliv: 0, fixedName: '클로드' };
@@ -460,5 +518,5 @@
   }
 
   root.HBOCR = { CAPTURE_TARGETS, parseCaptureText, recognizeCaptureImage };
-  root.HBXlsx = { parseBanksaladFile, classifyTransaction, parseCSV, normalizeYMD, extractTransactionsFromRows };
+  root.HBXlsx = { parseBanksaladFile, classifyTransaction, parseCSV, normalizeYMD, extractTransactionsFromRows, validateTxCls };
 })(typeof self !== 'undefined' ? self : this);
